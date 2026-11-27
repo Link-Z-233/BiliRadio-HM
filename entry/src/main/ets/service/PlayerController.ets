@@ -102,6 +102,9 @@ export class PlayerController {
   // 供设置页在冷启动恢复完成前显示占位而非「未登录」
   private initDone: boolean = false;
   private lastSaveTime: number = 0;
+  // 最近一次持久化位置见证（ms）：completed 守卫判定源——EOS 跳变 tick 会瞬时把 currentTime 推过
+  // 完播阈值绕过守卫，见证值只随持久化节拍与刻意位置变更刷新，不经跳变 tick 直接污染（v0.8-p5 bugfix#2）
+  private lastPersistedPosMs: number = 0;
   // 上次向 UI 广播进度时所在的秒数，用于进度 tick 秒级节流
   private lastEmittedSec: number = -1;
   private uiListeners: Array<() => void> = [];
@@ -723,10 +726,15 @@ export class PlayerController {
     } else if (state === 'completed') {
       // 提前 EOF 守卫：断网连接重置/截断流会被内核当流结束上报 completed——进度远未达完播阈值时
       // 不标 -1 不跳歌（瞬时失败停等人工），isPrepared 复位使点播放走 playIndex 从断点重取流；
+      // 判定源用持久化见证而非 currentTime（EOS 跳变 tick 会瞬时推高 currentTime 绕过阈值，v0.8-p5 bugfix#2），
+      // +PROGRESS_SAVE_INTERVAL_MS 容差覆盖见证落后真实进度最多一个保存节拍（防短分P/起播即停误判）；
       // duration 未知（=0）无从判定，维持既有完播语义
-      if (this.duration > 0 && this.currentTime < this.duration * Constants.PLAY_COMPLETE_RATIO) {
+      if (this.duration > 0 &&
+        this.lastPersistedPosMs + Constants.PROGRESS_SAVE_INTERVAL_MS < this.duration * Constants.PLAY_COMPLETE_RATIO) {
         Logger.log('player', 'premature completed',
-          `bvid=${this.currentBvid()} pos=${this.currentTime} duration=${this.duration}`);
+          `bvid=${this.currentBvid()} pos=${this.currentTime} persisted=${this.lastPersistedPosMs} duration=${this.duration}`);
+        // 回滚跳变位置到见证值再落盘，防 EOS 跳变值污染全局断点与每集进度
+        this.currentTime = this.lastPersistedPosMs;
         this.persistProgress();
         this.isPrepared = false;
         this.stopFailedPlayback(Constants.TOAST_PLAYBACK_ERROR);
@@ -826,6 +834,7 @@ export class PlayerController {
   }
 
   private persistProgress(): void {
+    this.lastPersistedPosMs = this.currentTime;
     if (this.currentIndex >= 0 && this.currentIndex < this.playlist.length) {
       // 全局断点（KEY_LAST_INDEX/KEY_LAST_POS_MS/KEY_LAST_QUALITY）写入路径零改动（play-history-progress 不变式④，与每集进度互不干扰）
       AppStore.putNumber(Constants.KEY_LAST_INDEX, this.currentIndex);
@@ -1183,6 +1192,12 @@ export class PlayerController {
       if (currentBvid !== this.playlist[index].bvid) {
         this.forwardHistory = [];
       }
+      // 回溯栈入栈统一收口：任何非导航切换（列表点播/历史点播/next 切歌）离开当前
+      // 条目即入栈，随机 prev 才能回到切换前条目；fromNav（prev 回溯/next 重做）与
+      // 准备中不起播的条目不入栈（从未出声，无回溯价值）
+      if (!this.isPreparing) {
+        this.pushShuffleHistory();
+      }
     }
     this.currentIndex = index;
     let item: BiliVideo = this.playlist[index];
@@ -1218,6 +1233,7 @@ export class PlayerController {
     Logger.log('player', 'playIndex', `index=${index} bvid=${item.bvid} seekMs=${seekMs} effective=${effectiveSeekMs}`);
     this.pendingSeekMs = effectiveSeekMs;
     this.currentTime = effectiveSeekMs;
+    this.lastPersistedPosMs = effectiveSeekMs;
     this.duration = item.duration > 0 ? item.duration * 1000 : 0;
     this.isPreparing = true;
     this.isPrepared = false;
@@ -1287,6 +1303,7 @@ export class PlayerController {
         if (mergedSeekMs !== effectiveSeekMs) {
           this.pendingSeekMs = mergedSeekMs;
           this.currentTime = mergedSeekMs;
+          this.lastPersistedPosMs = mergedSeekMs;
         }
       }
       this.currentCid = cid;
@@ -1514,9 +1531,6 @@ export class PlayerController {
         return;
       }
     }
-    if (!this.isPreparing) {
-      this.pushShuffleHistory();
-    }
     let target: number = 0;
     if (this.playMode === PlayMode.RANDOM) {
       target = this.randomIndex();
@@ -1584,6 +1598,7 @@ export class PlayerController {
     if (this.currentItemEnded) {
       this.currentItemEnded = false;
       this.currentTime = 0;
+      this.lastPersistedPosMs = 0;
     }
     if (this.isPrepared) {
       // 意图先行即时广播：就绪态点按瞬间图标即翻转，不等 AVPlayer 起播事件；
@@ -1623,6 +1638,7 @@ export class PlayerController {
   seek(ms: number): void {
     this.currentItemEnded = false;
     this.currentTime = ms;
+    this.lastPersistedPosMs = ms;
     if (this.isPrepared) {
       this.player.seek(ms);
     } else {
@@ -1653,6 +1669,7 @@ export class PlayerController {
     this.seekByTargetMs = target;
     // 乐观更新：进度条/时间行立即反映目标位置
     this.currentTime = target;
+    this.lastPersistedPosMs = target;
     this.refreshUi();
     if (this.seekByTimerId >= 0) {
       clearTimeout(this.seekByTimerId);

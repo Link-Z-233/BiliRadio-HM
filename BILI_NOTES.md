@@ -519,3 +519,14 @@ csrf 用**新** bili_jct。落盘前必须 nav 验证（本项目现有事务）
 - **skip 原因实测**：`skip | no loudness data` 在「开启开关时无已解析曲目」场景（currentLoudness 空）触发；「取流响应缺 volume / 形态异常」场景未触发（全部样本命中）；undersized 守卫未触发（样本 measured_i 均 > -28）。未实测项②仍未验证（无 2013-2016 样本入链），③ durl 未触发（全样本 source=dash）
 - **离线探针 412 坑**：同日晚间本机 PowerShell 匿名裸请求 view（浏览器头，仅带 SPI buvid3/buvid4、未 ExClimbWuzhi 激活）**首请求即 412**——§1「buvid 激活后才可过部分风控」对 view 裸请求同样成立（「view 最松」有暖场前提）；离线探针须先复刻 BiliSession 暖场链，否则直接走应用链实测（应用链带暖场 playurl 全 200）
 
+### 3.15 拉流中途 CDN 拒绝（5411006）与截断流 EOS 误判完播（真机日志实证）
+
+**现象**（2026-11-27 真机日志 `biriradio_log`，11-25 另有一次同构）：
+
+- 播放中 AVPlayer 上报 `error code=5411006`（`AVERR_IO_REQUEST_DENIED`，"client request parameter is incorrect or exceeds the processing capability"，HTTP 源插件对 CDN 拒绝的映射）：11-27 一次发生在音质换档直链签发约 **2h03m** 后（12:41:43 签发 → 14:44:27 报错，期间含 1h50m 用户暂停）；11-25 一次发生在长会话恢复播放 **5 秒**后（直链年龄 ≥2h46m，含 2h44m 暂停）。两次请求头 Referer+UA 均恒在（§2.3 实验 9 排除头缺失）
+- **错误后内核不死**：AVPlayer error 事件后管线继续出声，缓冲耗尽（约 2 分钟，心跳位置 1629s→1743s）才真停；应用层 onError 停后台播放（stopBackground）后熄屏，进程冻结，媒体服务侧 EOS 的 `completed` 在**用户点开应用解冻时**才送达
+- **截断流 completed 被误判完播**：`completed` 到达时提前 EOF 守卫（`a6ac57b`，`currentTime < duration×0.95` 判提前）未触发——守卫放行的唯一满足条件是此刻 `currentTime` 已 ≥95% 阈值，而最后一次心跳位置仅 66%（1743s/2657.6s），**推断** EOS 前内核把进度位置推到了流声明时长附近（末次 timeUpdate 无心跳留痕，静默越过阈值）。结果：66% 处条目被标「已看完」（本地 progress=-1 + 云端心跳 played_time=-1）并自动跳下一首；下一首取**新直链**正常起播——用户感知为「停了，点回应用又自动恢复」，实为误标完播跳歌
+- **未验证项**：① 5411006 的 CDN 侧真实原因（直链 2h 时效 vs CDN 中途 403 限流；playurl 直链 `expires` 参数实际值未抓包核对）；② EOS 末次进度跳跃的精确机制（是否恒为流声明时长，需 hilog/复现验证）
+- **守卫已修**（v0.8-p5 bugfix#2）：completed 守卫判定源从 `currentTime`（可被跳变 tick 污染）改为持久化位置见证 `lastPersistedPosMs` + 一个保存节拍容差，premature 路径回滚跳变位置再落盘；残余风险与修复细节见 `spec/v0.8-part5-volume-balance/bugfix.md` 条目 2
+- **后续路线（待做）**：防原因侧候选为「恢复前按链龄换链」（复用无缝换档旁路交接，链龄阈值先按 60 分钟保守取）与「resolve 时打日志记录直链 `expires` 实测值」廉价替代（免 2h 复现抓包，下次事故 TTL 当场可读）；「IO 错误自动重取」已否决
+
