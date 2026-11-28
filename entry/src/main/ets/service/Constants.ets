@@ -133,7 +133,7 @@ export class Constants {
   // 日志落盘文件名（v0-r4 US9）：位于应用沙箱 filesDir，单行可读格式追加写入
   static readonly LOG_FILE_NAME: string = 'biliradio_log.txt';
   // 日志落盘硬上限（字节）：超限保留最新一半重写（滚动淘汰），文件占用有界
-  static readonly LOG_FILE_MAX_BYTES: number = 512 * 1024;
+  static readonly LOG_FILE_MAX_BYTES: number = 1024 * 1024;
 
   // —— 删除补位动画与面板关闭时序（v0.3-r2 US6/US8）——
   // 删除数据变更包 animateTo 的过渡时长（ms）：notifyDataDelete 落闭包内即补位动画

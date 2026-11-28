@@ -112,7 +112,8 @@ export class LoudnessData {
 // source 标记来源（'dash' | 'durl'），供 playIndex/setQualityTier 记录音质状态；
 // lastPlayTimeMs/lastPlayCid 为取流响应携带的云端播放进度（last_play_time 毫秒 / last_play_cid；
 // 0=无/未登录/未返回），仅供 playIndex 新起播云端续播合并（lastPlayCid 严格匹配起播分P），换音质路径忽略；
-// loudness 为服务端响度数据（v0.8-p5，无 volume 时 undefined）
+// loudness 为服务端响度数据（v0.8-p5，无 volume 时 undefined）；
+// deadlineSec 为选中音轨直链的 deadline（unix 秒，0=URL 无该参数或解析失败，v0.8-p6 链龄判定依据）
 export class ResolvedAudio {
   id: number;
   urls: string[];
@@ -121,9 +122,11 @@ export class ResolvedAudio {
   lastPlayTimeMs: number;
   lastPlayCid: number;
   loudness: LoudnessData | undefined = undefined;
+  deadlineSec: number;
 
   constructor(id: number, urls: string[], tracks: AudioTrack[], source: string,
-    lastPlayTimeMs: number = 0, lastPlayCid: number = 0, loudness: LoudnessData | undefined = undefined) {
+    lastPlayTimeMs: number = 0, lastPlayCid: number = 0, loudness: LoudnessData | undefined = undefined,
+    deadlineSec: number = 0) {
     this.id = id;
     this.urls = urls;
     this.tracks = tracks;
@@ -131,6 +134,7 @@ export class ResolvedAudio {
     this.lastPlayTimeMs = lastPlayTimeMs;
     this.lastPlayCid = lastPlayCid;
     this.loudness = loudness;
+    this.deadlineSec = deadlineSec;
   }
 }
 

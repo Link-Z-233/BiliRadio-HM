@@ -2120,10 +2120,33 @@ export class BiliService {
     return tracks[0];
   }
 
+  // 取流 URL query 参数值提取（5411006 根因取证，BILI_NOTES §3.15 未验证项①）：
+  // expires=链路 TTL（秒）、deadline=绝对过期时刻（unix 秒），缺失返回空串
+  private static urlQueryParam(url: string, key: string): string {
+    const qi: number = url.indexOf('?');
+    if (qi < 0) {
+      return '';
+    }
+    const pairs: string[] = url.substring(qi + 1).split('&');
+    for (let i = 0; i < pairs.length; i++) {
+      const eq: number = pairs[i].indexOf('=');
+      if (eq > 0 && pairs[i].substring(0, eq) === key) {
+        return pairs[i].substring(eq + 1);
+      }
+    }
+    return '';
+  }
+
+  // 直链 deadline 秒数解析（v0.8-p6 FR-001）：URL query 缺失或非数值回 0，调用方按缺失走跳过判定
+  private static parseDeadlineSec(url: string): number {
+    const sec: number = Number(BiliService.urlQueryParam(url, 'deadline'));
+    return Number.isFinite(sec) && sec > 0 ? sec : 0;
+  }
+
   // 档位化取流（audio-quality-settings）：dash 全量解析失败→原参数重试一次→
   // 仍失败走既有 durl 降级链，包装为 id=0 的兜底轨道（无档位概念）；
-  // last_play_time/last_play_cid（云端进度，last_play_time 毫秒）与 loudness（响度数据，
-  // v0.8-p5）随两链响应解析汇聚进 ResolvedAudio
+  // last_play_time/last_play_cid（云端进度，last_play_time 毫秒）、loudness（响度数据，v0.8-p5）
+  // 与 deadlineSec（直链过期时刻，v0.8-p6）随两链响应解析汇聚进 ResolvedAudio
   static async resolveAudioTrack(bvid: string, cid: number, tier: QualityTier): Promise<ResolvedAudio> {
     let tracks: AudioTrack[] = [];
     let dashResolved: boolean = false;
@@ -2157,13 +2180,20 @@ export class BiliService {
     }
     if (dashResolved) {
       const track: AudioTrack = BiliService.pickAudioTrack(tracks, tier);
+      const primary: string = track.urls.length > 0 ? track.urls[0] : '';
+      const deadlineSec: number = BiliService.parseDeadlineSec(primary);
       Logger.log('player', 'resolveAudioTrack',
-        `bvid=${bvid} cid=${cid} tier=${Number(tier)} qn=${track.id} tracks=${tracks.length} source=dash`);
-      return new ResolvedAudio(track.id, track.urls, tracks, 'dash', lastPlayTimeMs, lastPlayCid, loudness);
+        `bvid=${bvid} cid=${cid} tier=${Number(tier)} qn=${track.id} tracks=${tracks.length} source=dash` +
+        ` deadline=${deadlineSec}`);
+      return new ResolvedAudio(track.id, track.urls, tracks, 'dash', lastPlayTimeMs, lastPlayCid, loudness, deadlineSec);
     }
     const durlResult: DurlFetchResult = await BiliService.fetchDurlCandidates(bvid, cid);
-    Logger.log('player', 'resolveAudioTrack', `bvid=${bvid} cid=${cid} tier=${Number(tier)} source=durl`);
+    const durlPrimary: string = durlResult.urls.length > 0 ? durlResult.urls[0] : '';
+    const durlDeadlineSec: number = BiliService.parseDeadlineSec(durlPrimary);
+    Logger.log('player', 'resolveAudioTrack',
+      `bvid=${bvid} cid=${cid} tier=${Number(tier)} source=durl` +
+      ` deadline=${durlDeadlineSec}`);
     return new ResolvedAudio(0, durlResult.urls, [], 'durl',
-      durlResult.lastPlayTimeMs, durlResult.lastPlayCid, durlResult.loudness);
+      durlResult.lastPlayTimeMs, durlResult.lastPlayCid, durlResult.loudness, durlDeadlineSec);
   }
 }

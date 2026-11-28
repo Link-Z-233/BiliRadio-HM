@@ -125,6 +125,8 @@ export class PlayerController {
   private currentRequestedTier: QualityTier = QualityTier.MAX;
   // 当前曲目响度数据（v0.8-p5）：随每次 resolve 刷新，不缓存跨曲目；开关按需读 AppStore 不镜像（plan D6）
   private currentLoudness: LoudnessData | undefined = undefined;
+  // 当前直链 deadline（毫秒，0=URL 无 deadline，v0.8-p6 FR-001）：恢复续播前链龄判定依据
+  private currentLinkDeadlineMs: number = 0;
   // 当前网络是否 Wi-Fi（v0-r6 US6）：由 watchStableNetworkType 回调与 init 一次性查询共同维护
   private wifiNow: boolean = false;
 
@@ -1312,6 +1314,7 @@ export class PlayerController {
       this.currentTrackSource = result.source;
       this.currentRequestedTier = tier;
       this.currentLoudness = result.loudness;
+      this.currentLinkDeadlineMs = result.deadlineSec > 0 ? result.deadlineSec * 1000 : 0;
       Logger.log('player', 'playIndex quality',
         `tier=${Number(tier)} qn=${result.id} source=${result.source} tracks=${result.tracks.length}`);
       this.emitUi();
@@ -1585,6 +1588,26 @@ export class PlayerController {
     }
   }
 
+  // 链龄判定（v0.8-p6 FR-002/FR-004）：本集剩余播放时长超过直链 deadline 余量 → 换链续播；
+  // deadline/时长缺失跳过判定走原链（守卫兜底）。无防护余量：不换链时 play() 立即执行，
+  // margin 与 remaining 播放中 1:1 递减，比较关系保持到本集播完，边界由守卫兜底（plan D4）
+  private isLinkAgeStale(): boolean {
+    if (this.currentLinkDeadlineMs <= 0) {
+      Logger.log('player', 'link age check', 'decision=skip(no-deadline)');
+      return false;
+    }
+    if (this.duration <= 0) {
+      Logger.log('player', 'link age check', 'decision=skip(no-duration)');
+      return false;
+    }
+    const marginMs: number = this.currentLinkDeadlineMs - Date.now();
+    const remainingMs: number = this.duration - this.currentTime;
+    const stale: boolean = remainingMs > marginMs;
+    Logger.log('player', 'link age check',
+      `marginMs=${marginMs} remainingMs=${remainingMs} decision=${stale ? 'refresh' : 'pass'}`);
+    return stale;
+  }
+
   async playRequest(): Promise<void> {
     this.playIntent = true;
     if (this.isPreparing) {
@@ -1605,6 +1628,15 @@ export class PlayerController {
       // 未就绪态不预广播——由 playIndex 同步前缀一次到位（play 图标 → 加载圈），
       // 避免「暂停键中间帧」残影盖在加载圈上
       this.emitUi();
+      // 链龄换链（v0.8-p6 FR-002）：链余量不够播到本集尾部时静默换新链续播；
+      // 换链成功落新实例、失败回退旧实例，同一条 play 兼收（FR-005）；
+      // await 返回后重检播放意图——换链在途用户已改意（暂停等）不得自动起播
+      if (this.isLinkAgeStale()) {
+        await this.setQualityTier(this.currentRequestedTier, false, true);
+        if (!this.playIntent) {
+          return;
+        }
+      }
       await this.player.play();
     } else if (this.currentIndex >= 0) {
       await this.playIndex(this.currentIndex, this.pendingSeekMs);
@@ -1712,8 +1744,9 @@ export class PlayerController {
   // prepared 后 seek 到主实例实时进度起播，确认真实出声再停旧换新（零静音缝隙，允许毫秒级重叠）；
   // 预载/起播/确认任一失败或超时整体释放旁路实例，旧流无感知继续（v0.8-p3 FR-003）；
   // 暂停态切档走无声变体（预载后不起播，替换保持暂停）。并发沿用 loadToken「最后触发者为准」；
-  // writeBack=true（面板手动）按当前网络写回对应默认档键，false（网络自动）不写
-  async setQualityTier(tier: QualityTier, writeBack: boolean): Promise<void> {
+  // writeBack=true（面板手动）按当前网络写回对应默认档键，false（网络自动）不写；
+  // linkRefresh=true（v0.8-p6 链龄换链）全程静默：跳过三处换档状态文案仅留日志
+  async setQualityTier(tier: QualityTier, writeBack: boolean, linkRefresh: boolean = false): Promise<void> {
     if (this.currentTrackSource !== 'dash' || this.isPreparing || this.currentCid <= 0) {
       Logger.log('player', 'setQualityTier skip',
         `source=${this.currentTrackSource} preparing=${this.isPreparing ? 1 : 0} cid=${this.currentCid}`);
@@ -1730,14 +1763,17 @@ export class PlayerController {
     if (this.standbyPlayer !== undefined) {
       this.discardStandby(this.standbyPlayer);
     }
-    this.statusMsg = '正在切换音质…';
-    this.emitUi();
+    if (!linkRefresh) {
+      this.statusMsg = '正在切换音质…';
+      this.emitUi();
+    }
     this.loadToken++;
     const token: number = this.loadToken;
     const standby: AudioPlayer = new AudioPlayer();
     this.standbyPlayer = standby;
     Logger.log('player', 'setQualityTier',
-      `bvid=${item.bvid} cid=${this.currentCid} tier=${Number(tier)} wasPlaying=${wasPlaying ? 1 : 0}`);
+      `bvid=${item.bvid} cid=${this.currentCid} tier=${Number(tier)} wasPlaying=${wasPlaying ? 1 : 0}` +
+      ` linkRefresh=${linkRefresh ? 1 : 0}`);
     try {
       const result: ResolvedAudio = await BiliService.resolveAudioTrack(item.bvid, this.currentCid, tier);
       if (token !== this.loadToken) {
@@ -1801,23 +1837,26 @@ export class PlayerController {
       this.availableTracks = result.tracks;
       this.currentTrackSource = result.source;
       this.currentRequestedTier = tier;
+      this.currentLinkDeadlineMs = result.deadlineSec > 0 ? result.deadlineSec * 1000 : 0;
       if (writeBack) {
         const isWifi: boolean = await NetUtil.isWifi();
         const key: string = isWifi ? Constants.KEY_WIFI_AUDIO_QUALITY : Constants.KEY_CELLULAR_AUDIO_QUALITY;
         AppStore.putNumber(key, tier);
       }
       Logger.log('player', 'setQualityTier done',
-        `qn=${result.id} source=${result.source} writeBack=${writeBack ? 1 : 0}`);
+        `qn=${result.id} source=${result.source} writeBack=${writeBack ? 1 : 0} deadline=${result.deadlineSec}`);
       this.emitUi();
       // 「已切换」提示延迟落定，避开交接窗口事件对 statusMsg 的覆盖（此后由播放态自然清空）
-      setTimeout((): void => {
-        if (token !== this.loadToken) {
-          return;
-        }
-        this.statusMsg = result.source === 'dash'
-          ? `已切换 ${AudioQuality.trackLabel(result.id)}` : '已切换为默认流';
-        this.emitUi();
-      }, 600);
+      if (!linkRefresh) {
+        setTimeout((): void => {
+          if (token !== this.loadToken) {
+            return;
+          }
+          this.statusMsg = result.source === 'dash'
+            ? `已切换 ${AudioQuality.trackLabel(result.id)}` : '已切换为默认流';
+          this.emitUi();
+        }, 600);
+      }
     } catch (err) {
       if (token !== this.loadToken) {
         this.discardStandby(standby);
@@ -1827,8 +1866,10 @@ export class PlayerController {
       Logger.log('player', 'setQualityTier failed', error.message);
       // 失败纯放弃：释放旁路实例，旧流与播放状态字段全程未动（v0.8-p3 FR-003，无恢复链）
       this.discardStandby(standby);
-      this.statusMsg = '音质切换失败';
-      this.emitUi();
+      if (!linkRefresh) {
+        this.statusMsg = '音质切换失败';
+        this.emitUi();
+      }
     }
   }
 

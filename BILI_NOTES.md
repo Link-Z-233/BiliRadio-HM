@@ -11,7 +11,7 @@ B 站 API 探索唯一沉淀点。三段式：§1 本项目（BiliRadio）在用
 | 端点 | 用途 | 鉴权/签名 | 备注 |
 | --- | --- | --- | --- |
 | `GET api.bilibili.com/x/web-interface/view` | 视频详情（bvid/aid） | 匿名可用 | 风控最松 |
-| `GET api.bilibili.com/x/player/playurl` | 播放取流 | 登录 Cookie | `qn=16` + `fnval=4048`（DASH 音频）/`fnval=0`（兜底）；稿件在但不给播回 `-404`（失效，本项目 X 标记判定源），会员/付费 `-104`（大会员专限，本项目异常标记判定源），风控 `-412`；`-104` 经 playurl/view 的实测形态待真机标注 |
+| `GET api.bilibili.com/x/player/playurl` | 播放取流 | 登录 Cookie | `qn=16` + `fnval=4048`（DASH 音频）/`fnval=0`（兜底）；稿件在但不给播回 `-404`（失效，本项目 X 标记判定源），会员/付费 `-104`（大会员专限，本项目异常标记判定源），风控 `-412`；`-104` 经 playurl/view 的实测形态待真机标注；DASH 音频直链不带 `expires`、带 `deadline`，时效恒定 2h（§3.15 实测） |
 | `POST api.bilibili.com/x/click-interface/web/heartbeat` | 播放心跳上报 | 登录 Cookie | `Constants.BILI_HEARTBEAT_URL` |
 | `GET api.bilibili.com/x/web-interface/nav` | 登录态校验 + WBI 密钥源 | 匿名需 buvid cookie | 签名钥在 `data.wbi_img`（属性名非 `wbi`）；匿名返回需 buvid cookie + Referer `https://www.bilibili.com/`；未登录时 `data` 非空、wbi_img 仍在 |
 | `GET api.bilibili.com/x/frontend/finger/spi` | buvid3/buvid4 设备指纹 | 匿名 | `BiliSession` 暖场用 |
@@ -526,7 +526,7 @@ csrf 用**新** bili_jct。落盘前必须 nav 验证（本项目现有事务）
 - 播放中 AVPlayer 上报 `error code=5411006`（`AVERR_IO_REQUEST_DENIED`，"client request parameter is incorrect or exceeds the processing capability"，HTTP 源插件对 CDN 拒绝的映射）：11-27 一次发生在音质换档直链签发约 **2h03m** 后（12:41:43 签发 → 14:44:27 报错，期间含 1h50m 用户暂停）；11-25 一次发生在长会话恢复播放 **5 秒**后（直链年龄 ≥2h46m，含 2h44m 暂停）。两次请求头 Referer+UA 均恒在（§2.3 实验 9 排除头缺失）
 - **错误后内核不死**：AVPlayer error 事件后管线继续出声，缓冲耗尽（约 2 分钟，心跳位置 1629s→1743s）才真停；应用层 onError 停后台播放（stopBackground）后熄屏，进程冻结，媒体服务侧 EOS 的 `completed` 在**用户点开应用解冻时**才送达
 - **截断流 completed 被误判完播**：`completed` 到达时提前 EOF 守卫（`a6ac57b`，`currentTime < duration×0.95` 判提前）未触发——守卫放行的唯一满足条件是此刻 `currentTime` 已 ≥95% 阈值，而最后一次心跳位置仅 66%（1743s/2657.6s），**推断** EOS 前内核把进度位置推到了流声明时长附近（末次 timeUpdate 无心跳留痕，静默越过阈值）。结果：66% 处条目被标「已看完」（本地 progress=-1 + 云端心跳 played_time=-1）并自动跳下一首；下一首取**新直链**正常起播——用户感知为「停了，点回应用又自动恢复」，实为误标完播跳歌
-- **未验证项**：① 5411006 的 CDN 侧真实原因（直链 2h 时效 vs CDN 中途 403 限流；playurl 直链 `expires` 参数实际值未抓包核对）；② EOS 末次进度跳跃的精确机制（是否恒为流声明时长，需 hilog/复现验证）
-- **守卫已修**（v0.8-p5 bugfix#2）：completed 守卫判定源从 `currentTime`（可被跳变 tick 污染）改为持久化位置见证 `lastPersistedPosMs` + 一个保存节拍容差，premature 路径回滚跳变位置再落盘；残余风险与修复细节见 `spec/v0.8-part5-volume-balance/bugfix.md` 条目 2
-- **后续路线（待做）**：防原因侧候选为「恢复前按链龄换链」（复用无缝换档旁路交接，链龄阈值先按 60 分钟保守取）与「resolve 时打日志记录直链 `expires` 实测值」廉价替代（免 2h 复现抓包，下次事故 TTL 当场可读）；「IO 错误自动重取」已否决
+- **直链时效实测**（真机晚间日志 12 样本）：DASH 音频直链 URL **不带 `expires` 参数、带 `deadline`**（绝对过期时刻，URL query 可解析）；TTL = deadline − 签发时刻 = **7200s 恒定**（12/12 样本 7199–7200s，抖动 ≤1s）。**两起事故错误时刻均在各自链 deadline 之后**：11-27 链 12:41:43 签发 → deadline ≈14:41:43，14:44:27 报错 = 过期后 2m44s（期间内核靠预读缓冲续命约 2 分钟才真停）；11-25 链龄 ≥2h46m 亦已过 deadline → **5411006 时效根因坐实**，并经**受控复现终局确认**：暂停过夜 8h20m 后恢复旧链（过期 7h23m），暂停时预留缓冲先喂 19s，随后 5411006（CDN 拒绝续读）→ 内核续耗缓冲 ~110s 真停 → 停 3 分钟后媒体服务以 `currentTime`=流声明时长 送 `completed`。附实测：暂停期间进程冻结但媒体会话携缓冲存活（日志无重初始化），**恢复后短时出声 ≠ 链可用**（在吃缓冲），取证/验证须覆盖缓冲边缘（~2 分钟）
+- **守卫已修**（v0.8-p5 bugfix#2）：completed 守卫判定源从 `currentTime`（可被跳变 tick 污染）改为持久化位置见证 `lastPersistedPosMs` + 一个保存节拍容差，premature 路径回滚跳变位置再落盘；残余风险与修复细节见 `spec/v0.8-part5-volume-balance/bugfix.md` 条目 2。**真机验证通过**（受控复现）：守卫命中 `premature completed`（pos=duration vs persisted=21%），回滚落盘，无误标无跳歌，错误 toast 正常上报
+- **链龄换链已实施**（v0.8-p6，`spec/v0.8-part6-link-age-refresh/`）：`deadline` 于 resolve 时从直链 URL query 解析入 `ResolvedAudio.deadlineSec`，恢复续播前判定「本集剩余播放时长 > deadline 余量」，命中经 setQualityTier 旁路静默换新链精确续播（失败回退旧链），短暂停零开销、判定与换链全程留日志；「IO 错误自动重取」维持否决
 
