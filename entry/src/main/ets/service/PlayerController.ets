@@ -386,6 +386,16 @@ export class PlayerController {
     this.emitUi();
   }
 
+  // 出声即证视频在稿：摘除失效标记（view -404 可为瞬时假象，实测同 bvid 稍后可正常取流）
+  private clearInvalidIfMarked(bvid: string): void {
+    if (!this.invalidSet.has(bvid)) {
+      return;
+    }
+    this.invalidSet.delete(bvid);
+    this.persistInvalidSet();
+    Logger.log('player', 'invalid clear', `bvid=${bvid}`);
+  }
+
   // 异常 toast 去重窗（v0.5-p5 FR-008）：沿用 PLAYBACK_ERROR_DEDUP_MS 窗口，窗内只弹一次；日志恒记
   private showAnomalyToast(message: string): void {
     const now: number = Date.now();
@@ -715,6 +725,7 @@ export class PlayerController {
       // 播放历史：仅在 AVPlayer 真实出声（playing，含暂停后恢复）时记录
       if (this.currentIndex >= 0 && this.currentIndex < this.playlist.length) {
         const playedItem: BiliVideo = this.playlist[this.currentIndex];
+        this.clearInvalidIfMarked(playedItem.bvid);
         this.markSessionPlayed(playedItem);
         this.recordOnPlaying(playedItem);
       }
@@ -1159,7 +1170,9 @@ export class PlayerController {
     return false;
   }
 
-  async playIndex(index: number, seekMs: number, fromNav: boolean = false): Promise<void> {
+  // stayOnFail（prev 回看专用）：确定性失败不自动跳过，停在失败条目展示状态
+  async playIndex(index: number, seekMs: number, fromNav: boolean = false,
+    stayOnFail: boolean = false): Promise<void> {
     this.resumeAfterInterrupt = false;
     if (index < 0 || index >= this.playlist.length) {
       return;
@@ -1333,33 +1346,47 @@ export class PlayerController {
       }
       const error = err as BusinessError;
       this.isPreparing = false;
-      // 失败条目即时持久化为当前条目（v0.7-p3 FR-014）：进度归 0，跳过成功后由成功路径覆盖写
-      AppStore.savePlaylistFile(this.playlist, this.currentIndex, 0, this.currentQualityCode, this.designatedNextQueue);
       const info: PlayErrorInfo = PlayerController.classifyPlayError(error.message);
       // BiliService 抛 plain Error 时 code 为 undefined，typeof 归一为 0（取流失败通常无错误码语义）
       const code: number = typeof error.code === 'number' ? error.code : 0;
       const nextIndex: number = this.currentIndex + 1;
       const deterministic: boolean = info.kind === PlayErrorKind.INVALID || info.kind === PlayErrorKind.VIP ||
         info.kind === PlayErrorKind.UPOWER || info.kind === PlayErrorKind.PAID;
+      // 确定性失败即出队指定下一首（与成功路径 markSessionPlayed 的消费对偶）：
+      // 失效/受限条目留在 FIFO 会被随机模式 randomIndex 再次弹出重放（实测 -404 条目隔数小时被重弹）
       if (deterministic) {
+        const failKey: string = BiliVideo.itemKeyOf(item.bvid, item.page);
+        const dropIdx: number = this.designatedNextQueue.indexOf(failKey);
+        if (dropIdx >= 0) {
+          this.designatedNextQueue.splice(dropIdx, 1);
+          Logger.log('player', 'designated next drop on fail', `key=${failKey}`);
+        }
+      }
+      // 失败条目即时持久化为当前条目（v0.7-p3 FR-014）：进度归 0，跳过成功后由成功路径覆盖写
+      AppStore.savePlaylistFile(this.playlist, this.currentIndex, 0, this.currentQualityCode, this.designatedNextQueue);
+      if (deterministic) {
+        // 跳过方向跟随播放方向：REVERSE 倒序取 -1，其余 +1；恒 +1 会让倒序模式在失效条目前后死循环
+        const skipIndex: number = this.playMode === PlayMode.REVERSE ? this.currentIndex - 1 : nextIndex;
         Logger.log('player', 'play fail deterministic',
-          `kind=${Number(info.kind)} bvid=${item.bvid} hasNext=${nextIndex < this.playlist.length ? 1 : 0}`);
+          `kind=${Number(info.kind)} bvid=${item.bvid} skipTo=${stayOnFail ? -1 : skipIndex}`);
         if (info.kind === PlayErrorKind.INVALID) {
           this.markInvalid(item.bvid);
         } else {
           this.markAnomaly(item.bvid);
         }
+        const stopStatus: string = info.kind === PlayErrorKind.INVALID ? '视频已失效'
+          : info.kind === PlayErrorKind.VIP ? '需要大会员'
+          : info.kind === PlayErrorKind.UPOWER ? '需要充电' : '需要付费';
         const skipToast: string = info.kind === PlayErrorKind.INVALID ? Constants.TOAST_INVALID_SKIP
           : info.kind === PlayErrorKind.VIP ? Constants.TOAST_VIP_SKIP
           : info.kind === PlayErrorKind.UPOWER ? Constants.TOAST_UPOWER_SKIP
           : Constants.TOAST_PAID_SKIP;
-        this.showAnomalyToast(skipToast);
-        if (nextIndex < this.playlist.length) {
-          this.playIndex(nextIndex, 0).catch((): void => {});
+        // prev 主动回看（stayOnFail）不前跳：停在失效条目展示状态，交还用户决定后续，
+        // 否则回看被自动跳过弹回原条目，上一首表现为「回不去」
+        this.showAnomalyToast(stayOnFail ? stopStatus : skipToast);
+        if (!stayOnFail && skipIndex >= 0 && skipIndex < this.playlist.length) {
+          this.playIndex(skipIndex, 0).catch((): void => {});
         } else {
-          const stopStatus: string = info.kind === PlayErrorKind.INVALID ? '视频已失效'
-            : info.kind === PlayErrorKind.VIP ? '需要大会员'
-            : info.kind === PlayErrorKind.UPOWER ? '需要充电' : '需要付费';
           this.stopFailedPlayback(stopStatus);
         }
         this.emitUi();
@@ -1557,9 +1584,9 @@ export class PlayerController {
       const target: number = this.takeShufflePrevIndex();
       this.pushForwardHistory();
       if (target >= 0) {
-        await this.playIndex(target, 0, true);
+        await this.playIndex(target, 0, true, true);
       } else {
-        await this.playIndex((this.currentIndex - 1 + this.playlist.length) % this.playlist.length, 0, true);
+        await this.playIndex((this.currentIndex - 1 + this.playlist.length) % this.playlist.length, 0, true, true);
       }
       return;
     }
@@ -1569,7 +1596,7 @@ export class PlayerController {
     } else {
       target = (this.currentIndex - 1 + this.playlist.length) % this.playlist.length;
     }
-    await this.playIndex(target, 0, true);
+    await this.playIndex(target, 0, true, true);
   }
 
   async togglePlay(): Promise<void> {

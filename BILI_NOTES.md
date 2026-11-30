@@ -530,3 +530,8 @@ csrf 用**新** bili_jct。落盘前必须 nav 验证（本项目现有事务）
 - **守卫已修**（v0.8-p5 bugfix#2）：completed 守卫判定源从 `currentTime`（可被跳变 tick 污染）改为持久化位置见证 `lastPersistedPosMs` + 一个保存节拍容差，premature 路径回滚跳变位置再落盘；残余风险与修复细节见 `spec/v0.8-part5-volume-balance/bugfix.md` 条目 2。**真机验证通过**（受控复现）：守卫命中 `premature completed`（pos=duration vs persisted=21%），回滚落盘，无误标无跳歌，错误 toast 正常上报
 - **链龄换链已实施**（v0.8-p6，`spec/v0.8-part6-link-age-refresh/`）：`deadline` 于 resolve 时从直链 URL query 解析入 `ResolvedAudio.deadlineSec`，恢复续播前判定「本集剩余播放时长 > deadline 余量」，命中经 setQualityTier 旁路静默换新链精确续播（失败回退旧链），短暂停零开销、判定与换链全程留日志；「IO 错误自动重取」维持否决
 
+### 3.16 view -404 可为瞬时假象（真机日志实证，失效误标根因）
+
+- 同一 bvid 三次 `GET /x/web-interface/view` 均 **HTTP 200 包体 code=-404**（间隔数分钟至数小时，跨 Wi-Fi/蜂窝两种网络），按 §1 判定源标失效；用户随后从历史点播同一 bvid **正常取流起播**——view -404 不能视为永久失效，存在瞬时/可恢复形态（是否风控/网络路径相关未定位）
+- 工程结论（已修，`spec/v0.8-part6-link-age-refresh/bugfix.md` 条目 1）：失效标记（invalidSet）须有自愈路径——出声即摘标，否则瞬时 -404 造成 X 标记永久残留且指定下一首队列僵尸条目被重弹
+
