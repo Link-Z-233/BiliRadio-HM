@@ -191,4 +191,5 @@ entry/src/main/ets/
 | 令牌豁免登记 | docs/token-exemptions.md |
 | 签名与提交安全 | docs/SECURITY.md |
 | 验证流程与经验（构建/功能验证分编） | docs/agents/verifying.md |
+| 版本发行操作与口径 | docs/agents/release.md |
 | 历轮 spec/plan/tasks 工件 | spec/（feature.json 指向活跃目录） |
