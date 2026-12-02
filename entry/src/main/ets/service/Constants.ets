@@ -79,6 +79,9 @@ export class Constants {
   // 系统分享导入文本传输键（v0.7-p2 US5）：EntryAbility 取分享原文写入，HomePage 消费即清
   static readonly AS_SHARE_IMPORT_TEXT: string = 'shareImportText';
 
+  // —— 标准意图（v0.9-p1）：播控中心「最近播放」播放键冷启动入口，声明于 resources/base/profile/insight_intent.json ——
+  static readonly INTENT_PLAY_MUSIC_LIST: string = 'PlayMusicList';
+
   // —— 受限色值（窗口层 API / Canvas 2D 不接受颜色资源引用，只能写字面量） ——
   // 仅能在此唯一定义，禁止其他文件重复声明
   static readonly QR_FG_COLOR: string = '#000000';

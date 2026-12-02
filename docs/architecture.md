@@ -10,7 +10,7 @@
 
 ## 源码结构
 
-源码全在 `entry/src/main/ets/`，共 50 个 .ets：
+源码全在 `entry/src/main/ets/`，共 51 个 .ets：
 
 ```
 entry/src/main/ets/
@@ -27,6 +27,7 @@ entry/src/main/ets/
 | 文件 | 职责 |
 |------|------|
 | `EntryAbility.ets` | 应用入口：沉浸式窗口与避让区同步、外观/日志/播放器初始化编排、系统分享接收传输层（onCreate/onNewWant 取分享原文写全局键 `AS_SHARE_IMPORT_TEXT`，零业务逻辑） |
+| `InsightIntentExecutorImpl.ets` | PlayMusicList 标准意图执行器（v0.9-p1）：播控中心「最近播放」播放键冷启动续播入口，后台模式自驱 `PlayerController.init` 后 `requestColdStartResume` 强制续播，前台模式仅补发续播请求（声明于 `insight_intent.json`） |
 
 ### pages/
 
@@ -60,9 +61,9 @@ entry/src/main/ets/
 
 | 文件 | 职责 |
 |------|------|
-| `PlayerController.ets` | 播控中枢（播放 / 队列 / 订阅收藏编排 / 队列移除联动取消收藏拦截与确认回调；音质换档双播放器旁路交接——旧实例全程出声、新档经 standbyPlayer 旁路预载就绪后停旧换新，standbyPlayer 字段为在途换档唯一归口、全部丢弃点统一释放，失败释放旁路保旧流不打断；音量均衡增益应用（volume-balance）：`currentLoudness` 随 resolve 刷新、开关按需读 AppStore、`setVolumeBalance` 即时重算应用（含在途旁路实例）；取流失败分类分发 + 失效 invalidSet（红 X）/ 异常 anomalySet（橙感叹号）双标记集；零装饰器广播） |
+| `PlayerController.ets` | 播控中枢（播放 / 队列 / 订阅收藏编排 / 队列移除联动取消收藏拦截与确认回调；音质换档双播放器旁路交接——旧实例全程出声、新档经 standbyPlayer 旁路预载就绪后停旧换新，standbyPlayer 字段为在途换档唯一归口、全部丢弃点统一释放，失败释放旁路保旧流不打断；音量均衡增益应用（volume-balance）：`currentLoudness` 随 resolve 刷新、开关按需读 AppStore、`setVolumeBalance` 即时重算应用（含在途旁路实例）；取流失败分类分发 + 失效 invalidSet（红 X）/ 异常 anomalySet（橙感叹号）双标记集；播控中心播放键冷启动续播入口 `requestColdStartResume`（v0.9-p1，强制标志经 init 恢复流消费，无视「启动自动续播」设置沿既有守卫）；零装饰器广播） |
 | `AudioPlayer.ets` | media.AVPlayer 音频播放封装；响度增益期望值机制（volume-balance，desiredRate 同款：`setLoudnessGainDb` 存期望、prepared 统一应用、已 prepared 即时应用、失败静默日志期望值保留） |
-| `MediaSession.ets` | avSession 系统播控（锁屏 / 控制中心）+ 后台长驻任务 |
+| `MediaSession.ets` | avSession 系统播控（锁屏 / 控制中心）+ 后台长驻任务 + 播控卡片快速拉起（setLaunchAbility 挂 WantAgent，v0.9-p1） |
 | `SleepTimerController.ets` | 睡眠定时（定时暂停 / 播完暂停） |
 
 **B 站 API 链**
@@ -119,6 +120,7 @@ entry/src/main/ets/
 
 | 模块 | 职责 | 允许依赖 | 禁止依赖 |
 |---|---|---|---|
+| `entryability/` | 系统入口层（UIAbility、标准意图执行器） | service/、model/ | — |
 | `model/` | 纯数据类（无逻辑、无状态观测） | model/ 内部、内建类型 | service/、pages/、component/ |
 | `service/` | 业务逻辑/B 站 API/存储/播控（单例范式 `X.getInstance()`） | model/、service/ 内部（含 `Constants`） | pages/（反向）、component/（反向） |
 | `pages/` | 页面组装与交互 | service/、model/、component/、pages/ 内部 | — |
@@ -174,11 +176,11 @@ entry/src/main/ets/
 | `oh-package.json5` / `entry/oh-package.json5` | 包管理（零依赖） |
 | `hvigorfile.ts` / `code-linter.json5` | 构建脚本 / linter 配置 |
 | `signing.local.json5` | 本地签名（不入 git，见 docs/SECURITY.md） |
-| `AppScope/app.json5` | 应用级配置（bundleName / 版本号） |
+| `AppScope/app.json5` | 应用级配置（bundleName / 版本号 / 应用分身 multiAppMode：appClone 上限主+1） |
 | `entry/src/main/module.json5` | 模块清单（权限 / routerMap / mainPages） |
 | `resources/base/element/` | color.json（令牌色）/ float.json / string.json |
 | `resources/base/media/` | 图标与图片资源 |
-| `resources/base/profile/` | main_pages.json（页面注册）/ router_map.json（路由表）/ backup_config.json（备份声明） |
+| `resources/base/profile/` | main_pages.json（页面注册）/ router_map.json（路由表）/ backup_config.json（备份声明）/ insight_intent.json（PlayMusicList 标准意图声明，路径约定自动发现，module.json5 零声明） |
 
 ## 文档分工索引
 

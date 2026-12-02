@@ -52,6 +52,27 @@ export class MediaSession {
         hilog.warn(Constants.LOG_DOMAIN, Constants.LOG_TAG,
           'setMediaCenterControlType unsupported on this API level: %{public}s', compatError.message);
       }
+      // 播控卡片快速拉起（v0.9-p1 FR-008）：会话挂 WantAgent，点卡片经系统拉起 EntryAbility；
+      // 失败仅告警不阻断会话创建（与 setMediaCenterControlType 兼容告警同款写法）
+      try {
+        const wantAgentInfo: wantAgent.WantAgentInfo = {
+          wants: [
+            {
+              bundleName: context.abilityInfo.bundleName,
+              abilityName: context.abilityInfo.name,
+            }
+          ],
+          actionType: wantAgent.OperationType.START_ABILITY,
+          requestCode: 0,
+          actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
+        };
+        const agent: WantAgent = await wantAgent.getWantAgent(wantAgentInfo);
+        await this.session.setLaunchAbility(agent);
+      } catch (err) {
+        const launchError = err as BusinessError;
+        hilog.warn(Constants.LOG_DOMAIN, Constants.LOG_TAG,
+          'setLaunchAbility failed: %{public}s', launchError.message);
+      }
       hilog.info(Constants.LOG_DOMAIN, Constants.LOG_TAG, 'AVSession created and activated');
     } catch (err) {
       const error = err as BusinessError;

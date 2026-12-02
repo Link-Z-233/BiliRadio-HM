@@ -203,5 +203,9 @@
 - v0.8-p5 设置页重排模拟器实测（build+ui，模拟器）：
   - `verify_ui` 工具后端多模态模型 403（InvalidModel）持续不可用时的全程降级路径（纯结构类用例如设置页重排无需视觉模型）：`devecocli ui layout --format json` 断言组行数/顺序/弹层 notice 文本 → 落盘截图 + System.Drawing 像素断言补视觉面（卡内/卡间背景用垂直扫描背景色带判卡边界，Toggle 态用色桶）→ `aa force-stop` + `aa start` 重启后回读断言持久化；断言证据（bounds、色桶分布、dump 摘录）写入报告即可替代截图留存，收尾照常清理 `.verify/`
 
+- v0.9-p1 应用分身+播控冷启动（build-only，未部署）：
+  - insight_intent.json 构建期实测：srcEntry 基点 = entry/src/main/（写 `./ets/entryability/Xxx.ets` 相对 src/main 起算），路径正确则构建静默通过；insight_intent.json 按 resources/base/profile/ 固定文件名被 hvigor 自动发现，module.json5 零声明零 metadata 同样绿；srcEntry 解析失败才在构建期报错——意图声明正确性以构建绿为准，无需额外校验步骤
+  - devecocli build 落盘日志的 WARN 行自带 File 信息（形态 `WARN: ArkTS:WARN File: <path>:<line>:<col>`，路径正斜杠），File: 不在后随消息行——2.3 的「WARN 行 + 后随消息行」配对是终端输出形态；解析日志文件统计告警行号须匹配 WARN 行自身，按后随行找 File 统计恒为空
+
 
 （追加区条目积累后由整理轮整合进第 2/3 节对应板块并清空本区）

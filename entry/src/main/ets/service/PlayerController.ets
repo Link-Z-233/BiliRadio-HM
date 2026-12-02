@@ -101,6 +101,9 @@ export class PlayerController {
   // init 真正跑完的标志（inited 是防重入哨兵、进入即置 true，不能表达完成），
   // 供设置页在冷启动恢复完成前显示占位而非「未登录」
   private initDone: boolean = false;
+  // 冷启动强制续播标志（v0.9-p1 FR-004）：requestColdStartResume 置位，init 恢复流消费后即复位；
+  // 进程内瞬态不持久化，语义=「本次启动须无视 KEY_AUTO_PLAY_ON_START 直接续播」
+  private coldStartResumeForced: boolean = false;
   private lastSaveTime: number = 0;
   // 最近一次持久化位置见证（ms）：completed 守卫判定源——EOS 跳变 tick 会瞬时把 currentTime 推过
   // 完播阈值绕过守卫，见证值只随持久化节拍与刻意位置变更刷新，不经跳变 tick 直接污染（v0.8-p5 bugfix#2）
@@ -580,7 +583,12 @@ export class PlayerController {
         (): void => { this.seekBy(-Constants.SEEK_STEP_MS); },
       ).catch((): void => {});
 
-      if (autoStartIndex >= 0 && AppStore.getNumber(Constants.KEY_AUTO_PLAY_ON_START, 0) === 1) {
+      // 冷启动强制续播消费（v0.9-p1 FR-004）：播控中心播放键意图无视「启动自动续播」设置；
+      // 标志在此一次性消费复位，无恢复目标（FR-006）或带参空调用同样落空丢弃
+      const forceColdStartResume: boolean = this.coldStartResumeForced;
+      this.coldStartResumeForced = false;
+      if (autoStartIndex >= 0 &&
+        (forceColdStartResume || AppStore.getNumber(Constants.KEY_AUTO_PLAY_ON_START, 0) === 1)) {
         // 恢复目标已标记（失效/异常，v0.7-p3 plan D6）不自动续播：显示态照常（条目/进度/标记可见），等用户操作
         const restoreItem: BiliVideo = this.playlist[autoStartIndex];
         if (!this.hasInvalid(restoreItem.bvid) && !this.hasAnomaly(restoreItem.bvid)) {
@@ -607,6 +615,32 @@ export class PlayerController {
     }
     this.initDone = true;
     this.emitUi();
+  }
+
+  // 播控中心播放键冷启动续播入口（v0.9-p1 FR-004）：显式播放意图，无视「启动自动续播」设置；
+  // init 未完成 → 置强制标志由 init 恢复流消费（后台模式冷启动执行器驱动 init 后在途的场景，
+  // init 从恢复判定到 initDone 为同步段，本方法不可能落在其间漏消费）；
+  // 已完成 → 按恢复快照走既有 playRequest 播放路径与守卫
+  requestColdStartResume(): void {
+    if (!this.initDone) {
+      this.coldStartResumeForced = true;
+      return;
+    }
+    // 播放中/准备中收到意图 → 无操作（FR-007：不打断、不重复初始化）
+    if (this.isPreparing || this.playingNow) {
+      return;
+    }
+    // 无可恢复队列（FR-006）：仅拉起应用进正常首页，不报错不播放
+    if (this.currentIndex < 0 || this.currentIndex >= this.playlist.length) {
+      return;
+    }
+    // 恢复目标已标记（失效/异常，FR-005）：沿既有守卫不自动续播，显示态照常，等用户操作
+    const item: BiliVideo = this.playlist[this.currentIndex];
+    if (this.hasInvalid(item.bvid) || this.hasAnomaly(item.bvid)) {
+      return;
+    }
+    Logger.log('player', 'cold start resume', `index=${this.currentIndex} pos=${this.currentTime}`);
+    this.playRequest().catch((): void => {});
   }
 
   // 主实例回调挂载（v0.8-p3 自 init 抽取）：init 与换档交接两处复用，挂载内容不变

@@ -1,0 +1,14 @@
+{
+  "insightIntents": [
+    {
+      "intentName": "PlayMusicList",
+      "domain": "MediaDomain",
+      "intentVersion": "1.0.2",
+      "srcEntry": "./ets/entryability/InsightIntentExecutorImpl.ets",
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": ["background", "foreground"]
+      }
+    }
+  ]
+}

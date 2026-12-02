@@ -103,7 +103,7 @@ BiliRadio — HarmonyOS NEXT 单模块 B 站电台应用。本文件是 AI 代�
 - **`docs/`** — 活文档：架构与模块边界（`architecture.md`）、登记（`token-exemptions.md`）、操作手册（`SECURITY.md`）、已知问题（`PROJECT_NOTES.md`）
 - **`docs/agents/`** — AI 指令文档（调用声明见下）
 - **`spec/`** — 轮次仓库（历轮 spec/plan/tasks 工件，历史文档不得改动）+ 结档收容（`spec/archive/`，已终态调查档案）；`feature.json` 指向活跃目录
-- **文档引用一律相对路径**：文档中引用仓库内路径相对仓库根（如 `entry/src/main/ets/`），引用仓库外路径相对仓库根（如 `../../bili/PiliPlus`），禁绝对路径
+- **文档引用一律相对路径**：文档中引用仓库内路径相对仓库根（如 `entry/src/main/ets/`），引用仓库外路径相对仓库根（如 `../../GitHub/PiliPlus`），禁绝对路径
 - **活文档随代码同步**：源码结构变化（文件增删/职责变更）须同步 `docs/architecture.md` 对应表；模块边界/耦合点、导航层序、状态管理机制变化同步其对应章节
 - **同一事实一处维护**：活文档间禁止重复记载同一事实，重复处以指针代替；整合或删除文档时同步更新全部活文档引用，历史 spec 引用按归档语义不动（先例：architecture-boundary.md 整合入 architecture.md）
 
@@ -118,6 +118,6 @@ BiliRadio — HarmonyOS NEXT 单模块 B 站电台应用。本文件是 AI 代�
 
 ## 参考项目
 
-- `../../bili/PiliPlus` — Flutter 哔哩哔哩客户端（音质档位/设置交互参考）
+- `../../GitHub/PiliPlus` — Flutter 哔哩哔哩客户端（音质档位/设置交互参考）
 - `../../bili/bilibili-API-collect` — 社区 B 站 API 文档合集备份（历史快照可能过时，仅作旁证，以 `BILI_NOTES.md` 实测为准）
 - `../../bili/API` — B 站 PC/安卓客户端解包逆向工作区（业务接口须自行逆向实测，根目录 `接口调用学习笔记.md` 为既有逆向文档；逆向测试结论除补录 `BILI_NOTES.md` 外，须同步维护该笔记）
