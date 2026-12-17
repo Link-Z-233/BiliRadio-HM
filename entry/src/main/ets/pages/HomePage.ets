@@ -285,12 +285,16 @@ export struct HomePage {
   // 分享视频直接入队（v0.7-p2 US5 消闪）：成功（APPENDED/STARTED/DUPLICATE）仅 toast 不开面板；
   // FAILED/异常回退开面板（面板自动重试走既有 playBv 链给失败 toast）
   private enqueueSharedVideo(bvid: string, page: number, fallback: string): void {
-    PlayerController.getInstance().addSingleVideo(bvid, page).then((result: EnqueueResult): void => {
+    const pc: PlayerController = PlayerController.getInstance();
+    pc.addSingleVideo(bvid, page).then((result: EnqueueResult): void => {
       if (result === EnqueueResult.FAILED) {
         this.openShareSheet(fallback);
         return;
       }
-      this.getUIContext().getPromptAction().showToast({ message: PlayerController.enqueueToast(result) });
+      this.getUIContext().getPromptAction().showToast({
+        message: PlayerController.enqueueToast(result, pc.lastEnqueueInteractiveSkipped,
+          pc.lastEnqueueHasNew, pc.lastEnqueueHasRepositioned)
+      });
     }).catch((): void => {
       this.openShareSheet(fallback);
     });

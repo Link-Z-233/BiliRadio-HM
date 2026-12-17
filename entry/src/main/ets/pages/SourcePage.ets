@@ -112,6 +112,11 @@ struct SourcePage {
   @Local sub: Subscription = new Subscription();
   // 已播集契约同 selectedKeys：V2 @Local 赋值观测不观测 Set 内部变更，整体换引用驱动行上标记即时刷新
   @Local playedSet: Set<string> = new Set<string>();
+  // 队列现存 bvid 集（v0.9-p2 D6）：契约同 playedSet，整体换引用驱动「已入队」图标刷新
+  @Local enqueuedSet: Set<string> = new Set<string>();
+  // 上次重建 enqueuedSet 时的 playlistVersion：订阅回调据此只在队列变更时重建
+  private lastQueueVersion: number = -1;
+  private unsubPlayer: (() => void) | undefined = undefined;
   // 长按守卫（v0.5-p2-1 FR-009）：堵长按后的回退 onClick，三处多选统一模式
   private longPressGuard: LongPressGuard = new LongPressGuard();
   // 批量入队在途标记：fav 详情补全耗时数秒，期间重复确认入队直接忽略（防重入）
@@ -127,9 +132,17 @@ struct SourcePage {
   aboutToAppear(): void {
     this.refreshContent =
       new ComponentContent(this.getUIContext(), wrapBuilder(refreshIndicatorBuilder), this.refreshParams);
+    // v0.9-p2 FR-008：队列变更（本页入队/播放层增删）经 playlistVersion 广播驱动已入队标识刷新
+    this.unsubPlayer = this.controller.subscribe((): void => {
+      if (this.controller.playlistVersion !== this.lastQueueVersion) {
+        this.loadEnqueuedSet();
+      }
+    }, 'sourcePage');
   }
 
   aboutToDisappear(): void {
+    this.unsubPlayer?.();
+    this.unsubPlayer = undefined;
     this.refreshContent?.dispose();
   }
 
@@ -392,9 +405,10 @@ struct SourcePage {
       this.stampFavSource(finalItems);
       this.controller.loadPlaylistAndPlay(finalItems, 0, insertAfterCurrent, favPath)
         .then((result: EnqueueResult): void => {
+          this.loadEnqueuedSet();
           this.getUIContext().getPromptAction().showToast({
-            message: PlayerController.enqueueToast(result, this.controller.lastEnqueueSkipped,
-              this.controller.lastEnqueueInteractiveSkipped)
+            message: PlayerController.enqueueToast(result, this.controller.lastEnqueueInteractiveSkipped,
+              this.controller.lastEnqueueHasNew, this.controller.lastEnqueueHasRepositioned)
           });
           this.enqueueInFlight = false;
         })
@@ -584,6 +598,17 @@ struct SourcePage {
     this.playedSet = played;
   }
 
+  // 队列 bvid 集派生（v0.9-p2 D6）：真相源 controller.playlist（bvid 级归属，多 P 不拆行）
+  private loadEnqueuedSet(): void {
+    const queued: Set<string> = new Set<string>();
+    const list: BiliVideo[] = this.controller.playlist;
+    for (let i = 0; i < list.length; i++) {
+      queued.add(list[i].bvid);
+    }
+    this.enqueuedSet = queued;
+    this.lastQueueVersion = this.controller.playlistVersion;
+  }
+
   // 会话级排序开关切换（纯内存 0 请求）：开启=episodes 按发布时间降序重排，
   // 关闭=按 fetchOrder 键索引还原接口返回顺序
   private applySortByTime(on: boolean): void {
@@ -754,9 +779,10 @@ struct SourcePage {
     this.controller.loadPlaylistAndPlay(items, 0, insertAfterCurrent,
       this.sub.type === Subscription.TYPE_FAV)
       .then((result: EnqueueResult): void => {
+        this.loadEnqueuedSet();
         this.getUIContext().getPromptAction().showToast({
-          message: PlayerController.enqueueToast(result, this.controller.lastEnqueueSkipped,
-            this.controller.lastEnqueueInteractiveSkipped)
+          message: PlayerController.enqueueToast(result, this.controller.lastEnqueueInteractiveSkipped,
+            this.controller.lastEnqueueHasNew, this.controller.lastEnqueueHasRepositioned)
         });
       })
       .catch((): void => {
@@ -1320,6 +1346,12 @@ struct SourcePage {
                             .fontSize(Constants.TOKEN_FONT_TITLE)
                             .fontColor([$r('app.color.success_green')])
                             .margin({ left: Constants.TOKEN_SPACE_XS })
+                        } else if (this.enqueuedSet.has(item.bvid)) {
+                          // v0.9-p2 FR-006/FR-007：在队列且未播完 → 已入队图标；与已播✓ 互斥（播完只显示✓）
+                          SymbolGlyph($r('sys.symbol.list_bullet_circle'))
+                            .fontSize(Constants.TOKEN_FONT_TITLE)
+                            .fontColor([$r('app.color.text_secondary')])
+                            .margin({ left: Constants.TOKEN_SPACE_XS })
                         }
                         if (this.controller.hasInvalid(item.bvid)) {
                           SymbolGlyph($r('sys.symbol.xmark_circle'))
@@ -1489,6 +1521,7 @@ struct SourcePage {
       this.navTitle = this.sub.displayTitle();
       this.markSeen();
       this.loadPlayedSet();
+      this.loadEnqueuedSet();
       this.backfillUpperName();
       this.backfillFolderOwner();
       this.loadFromCache();

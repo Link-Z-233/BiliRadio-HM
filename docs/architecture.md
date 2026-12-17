@@ -35,8 +35,8 @@ entry/src/main/ets/
 |------|------|
 | `Index.ets` | 唯一 `@Entry` 单页壳：五层 z 序挂载、debug 冷启动恢复、onPageShow 回前台 bump 首页刷新键 |
 | `HomePage.ets` | 首页订阅源列表（新集徽标 / 长按进排序编辑态拖拽调序 / 左滑删除 / 空态）；列表底缘永久让位 MiniPlayer（v0.7-part2-refresh-share 起，原「内容从胶囊下穿过」设计废止）；把手拖拽边缘自动滚动（EdgeAutoScroller 复用）；静默刷新 CD 门/新集增量 toast；分享导入消费门控（extractBiliUrl 开面板 / 拒收 toast） |
-| `SourcePage.ets` | 订阅源详情（剧集列表 / 多选 / 刷新 / fav 入队 stamp 与归属回填） |
-| `PlayerOverlay.ets` | 播放浮层（封面取色 / 音质档位 / 倍速） |
+| `SourcePage.ets` | 订阅源详情（剧集列表 / 多选 / 刷新 / fav 入队 stamp 与归属回填；行内已入队标识——在队列且未播完显示系统图标、与已播✓ 互斥，订阅 playlistVersion 刷新） |
+| `PlayerOverlay.ets` | 播放浮层（封面取色 / 音质档位 / 倍速；播放顺序面板常驻说明「已完播剧集会自动跳过」） |
 | `SettingsPage.ets` | 设置页（分组最终态：账号组含历史同步/取消收藏提醒与用户行「登出」胶囊，卡内底部音质提示按登录/会员态展示（v0.8-p5 US4 归位：未登录 64K / 非会员大会员提示，会员与冷启动占位无）；播放历史独立无标题卡片；播放设置四行（启动时自动播放 / 后台打断续播 / 音量均衡开关（volume-balance，切换即时生效）/ 单集插入位置）；网络设置组三行（Wi-Fi 与移动网络默认音质、仅在 Wi-Fi 环境播放，v0.8-p5 US4 自播放设置析出）；外观（色板行均匀分布）；系统组含订阅管理合并行 + 日志入口与关于；滚动底部净空对齐 LogPage 覆盖层模式） |
 | `LogPage.ets` | 日志页（L2 层；导出 / 清空 / 分类过滤） |
 | `AddSubscriptionSheet.ets` | 添加订阅面板（链接识别 / UID / UP / 合集 / 收藏夹 / 分享导入 initialInput 灌入自动检索） |
@@ -61,7 +61,7 @@ entry/src/main/ets/
 
 | 文件 | 职责 |
 |------|------|
-| `PlayerController.ets` | 播控中枢（播放 / 队列 / 订阅收藏编排 / 队列移除联动取消收藏拦截与确认回调；音质换档双播放器旁路交接——旧实例全程出声、新档经 standbyPlayer 旁路预载就绪后停旧换新，standbyPlayer 字段为在途换档唯一归口、全部丢弃点统一释放，失败释放旁路保旧流不打断；音量均衡增益应用（volume-balance）：`currentLoudness` 随 resolve 刷新、开关按需读 AppStore、`setVolumeBalance` 即时重算应用（含在途旁路实例）；取流失败分类分发 + 失效 invalidSet（红 X）/ 异常 anomalySet（橙感叹号）双标记集；播控中心播放键冷启动续播入口 `requestColdStartResume`（v0.9-p1，强制标志经 init 恢复流消费，无视「启动自动续播」设置沿既有守卫）；零装饰器广播） |
+| `PlayerController.ets` | 播控中枢（播放 / 队列 / 订阅收藏编排 / 队列移除联动取消收藏拦截与确认回调；音质换档双播放器旁路交接——旧实例全程出声、新档经 standbyPlayer 旁路预载就绪后停旧换新，standbyPlayer 字段为在途换档唯一归口、全部丢弃点统一释放，失败释放旁路保旧流不打断；音量均衡增益应用（volume-balance）：`currentLoudness` 随 resolve 刷新、开关按需读 AppStore、`setVolumeBalance` 即时重算应用（含在途旁路实例）；IO 断流自动重连（v0.9-p2：5400103 分型门 + 链龄复用/重解析判定 + standby 旁路预载断点交接，每链一次，失败转既有停止链路）；顺序/倒序连续播放（v0.9-p2：自动前进端点回绕、跳过已播完条目、全部完播才停；逆序「下一首播放」前插到当前游程之前并后移 currentIndex）；入队/重排统一（v0.9-p2：placeItemsRelative 公用方向感知定位，已在队列条目重入列按意图重排）；取流失败分类分发 + 失效 invalidSet（红 X）/ 异常 anomalySet（橙感叹号）双标记集；播控中心播放键冷启动续播入口 `requestColdStartResume`（v0.9-p1，强制标志经 init 恢复流消费，无视「启动自动续播」设置沿既有守卫）；零装饰器广播） |
 | `AudioPlayer.ets` | media.AVPlayer 音频播放封装；响度增益期望值机制（volume-balance，desiredRate 同款：`setLoudnessGainDb` 存期望、prepared 统一应用、已 prepared 即时应用、失败静默日志期望值保留） |
 | `MediaSession.ets` | avSession 系统播控（锁屏 / 控制中心）+ 后台长驻任务 + 播控卡片快速拉起（setLaunchAbility 挂 WantAgent，v0.9-p1） |
 | `SleepTimerController.ets` | 睡眠定时（定时暂停 / 播完暂停） |

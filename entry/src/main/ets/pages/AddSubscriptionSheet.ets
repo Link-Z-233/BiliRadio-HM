@@ -209,7 +209,10 @@ export struct AddSubscriptionSheet {
     this.controller.addSingleVideo(bvid, page).then((result: EnqueueResult): void => {
       this.mainBusy = false;
       this.onDismiss();
-      this.getUIContext().getPromptAction().showToast({ message: PlayerController.enqueueToast(result) });
+      this.getUIContext().getPromptAction().showToast({
+        message: PlayerController.enqueueToast(result, this.controller.lastEnqueueInteractiveSkipped,
+          this.controller.lastEnqueueHasNew, this.controller.lastEnqueueHasRepositioned)
+      });
     }).catch((): void => {
       this.mainBusy = false;
     });

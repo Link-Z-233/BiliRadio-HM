@@ -170,7 +170,7 @@ export class Constants {
   // 浮层滑入+渐显动画时长（ms）：遮罩 OPACITY 过渡同步此值
   static readonly SHEET_SLIDE_MS: number = 300;
   // 列表底部渐隐带高度（px）
-  static readonly SHEET_FADE_HEIGHT: number = 80;
+  static readonly SHEET_FADE_HEIGHT: number = 48;
   // 浮层向上投影（浅色）：radius/offsetY（px）
   static readonly SHEET_SHADOW_RADIUS_LIGHT: number = 16;
   static readonly SHEET_SHADOW_OFFSET_LIGHT: number = -4;
@@ -235,15 +235,17 @@ export class Constants {
   static readonly SEASON_PAGE_SIZE: number = 20;
   static readonly FAV_PAGE_SIZE: number = 20;
 
-  // —— 队列入队反馈（queue-redesign US6）：三分型 toast 文案 ——
+  // —— 队列入队反馈 toast 文案（v0.9-p2 US6）：按动作结果分类，无方向/计数 ——
   static readonly TOAST_ENQUEUE_APPENDED: string = '已入队';
+  static readonly TOAST_ENQUEUE_REPOSITIONED: string = '位置已调整';
+  static readonly TOAST_ENQUEUE_MIXED: string = '已入队、调整';
   static readonly TOAST_ENQUEUE_STARTED: string = '开始播放';
-  static readonly TOAST_ENQUEUE_DUPLICATE: string = '已在队列中';
+  static readonly TOAST_ITEM_PLAYING: string = '正在播放';
   static readonly TOAST_ENQUEUE_FAILED: string = '添加失败';
-  // —— 批量入队跳过明细 toast（N 由跳过数代入）：单一类型点名重复/互动，双类型合并总数 ——
-  static readonly TOAST_SKIP_DUPLICATE: string = '跳过N个重复视频';
   static readonly TOAST_SKIP_INTERACTIVE: string = '跳过N个互动视频';
-  static readonly TOAST_SKIP_MIXED: string = '跳过N个视频';
+  // —— 队列内移动反馈 toast（v0.9-p2 US6）：方向/位置由底层定位，文案只表动作 ——
+  static readonly TOAST_MOVE_NEXT: string = '挪至下一项';
+  static readonly TOAST_MOVE_END: string = '挪至末尾';
   // —— 清除已播（queue-redesign US4）：无可清 toast 与二次确认框文案 ——
   static readonly TOAST_QUEUE_NO_PLAYED: string = '没有可清除的已播内容';
   static readonly DIALOG_CLEAR_PLAYED_TITLE: string = '清除已播';
@@ -266,6 +268,8 @@ export class Constants {
   // —— 播放出错提醒（v0.5-p3 US6）：同一 bvid+阶段时间窗内去重（仅广播提醒去重，日志恒记）与 toast 文案 ——
   static readonly PLAYBACK_ERROR_DEDUP_MS: number = 3000;
   static readonly TOAST_PLAYBACK_ERROR: string = '播放出错，请稍后重试';
+  // —— 播放断流重连（v0.9-p2 D1）：IO 断流码集合，宁缺毋滥，新实测码先补录 BILI_NOTES 再扩 ——
+  static readonly STREAM_DROP_ERROR_CODES: number[] = [5400103];
   // —— 播放失败分型文案（v0.7-p3）：确定性失败 toast（失效/大会员/时长异常）与瞬时失败重试提示 ——
   static readonly TOAST_INVALID_SKIP: string = '视频已失效，已跳过';
   static readonly TOAST_VIP_SKIP: string = '需要大会员，已跳过';
@@ -274,7 +278,7 @@ export class Constants {
   static readonly TOAST_PAID_SKIP: string = '需要付费，已跳过';
   static readonly TOAST_INTERACTIVE_BLOCKED: string = '互动视频不支持播放';
   // —— fav 批量入队过程提示（v0.7-p4 真机反馈）：详情补全数秒，确认时即时反馈 ——
-  static readonly TOAST_FAV_COMPLETING: string = '正在补全标志…';
+  static readonly TOAST_FAV_COMPLETING: string = '正在校验';
   static readonly TOAST_NETWORK_RETRY: string = '网络异常，请检查网络后重试';
   static readonly TOAST_RISK_RETRY: string = '请求被拦截，请稍后重试';
   // —— 数据源异常提醒（v0.5-p5）：时长异常跳过 toast（报观测事实，不说明原因） ——
@@ -289,6 +293,8 @@ export class Constants {
   static readonly MENU_LABEL_UNSUBSCRIBE: string = '取消订阅';
   // 会话级排序开关菜单项（fav/season/series 显示，UP 时间序即获取语义不显示）
   static readonly MENU_LABEL_SORT_BY_TIME: string = '按时间排序';
+  // —— 播放顺序面板常驻说明（v0.9-p2 FR-009）：顺序/倒序自动前进会跳过已完播条目 ——
+  static readonly MODE_PANEL_SKIP_HINT: string = '已完播剧集会自动跳过';
   // 下拉刷新自定义提示区文案（v0.7-p2 US6 真机反馈修正，refreshingContent 承载，onStateChange 全状态机切换）
   static readonly REFRESH_HINT_PULL: string = '下拉刷新';
   static readonly REFRESH_HINT_RELEASE: string = '释放刷新';

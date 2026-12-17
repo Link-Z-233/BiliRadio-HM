@@ -593,6 +593,14 @@ export struct PlayerOverlay {
           }
         })
       }, (mode: MusicPlayMode) => `${mode}`)
+
+      // v0.9-p2 FR-009：常驻说明——顺序/倒序自动前进会跳过已完播条目，纯展示无交互
+      Text(Constants.MODE_PANEL_SKIP_HINT)
+        .fontSize(Constants.TOKEN_FONT_AUX)
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .textAlign(TextAlign.Start)
+        .padding({ left: Constants.TOKEN_SPACE_L, top: Constants.TOKEN_SPACE_6 })
     }
     .width('100%')
     .padding(Constants.TOKEN_SPACE_20)
