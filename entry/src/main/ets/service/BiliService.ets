@@ -18,6 +18,9 @@ const BILI_SPI_URL: string = 'https://api.bilibili.com/x/frontend/finger/spi';
 const BILI_FAV_FOLDERS_URL: string = 'https://api.bilibili.com/x/v3/fav/folder/created/list-all';
 const BILI_FAV_RESOURCE_URL: string = 'https://api.bilibili.com/x/v3/fav/resource/list';
 const BILI_FAV_DEAL_URL: string = 'https://api.bilibili.com/x/v3/fav/resource/deal';
+// 稍后再看（v0.9-p3 D1）：主链含 add_at，/web 为无 add_at 的回退链
+const BILI_WATCH_LATER_URL: string = 'https://api.bilibili.com/x/v2/history/toview';
+const BILI_WATCH_LATER_WEB_URL: string = 'https://api.bilibili.com/x/v2/history/toview/web';
 const BILI_SEASONS_SERIES_LIST_URL: string = 'https://api.bilibili.com/x/polymer/web-space/seasons_series_list';
 const BILI_SEASONS_ARCHIVES_LIST_URL: string = 'https://api.bilibili.com/x/polymer/web-space/seasons_archives_list';
 const BILI_SERIES_ARCHIVES_URL: string = 'https://api.bilibili.com/x/series/archives';
@@ -1426,6 +1429,11 @@ export class BiliService {
       if (pubtimeRaw !== undefined && pubtimeRaw !== null) {
         item.pubdate = pubtimeRaw as number;
       }
+      // fav_time=加入收藏夹时间（BILI_NOTES §2.3 实验 20）；pubtime 仍为发布时间供播放页展示
+      const favTimeRaw: Object = rec['fav_time'];
+      if (favTimeRaw !== undefined && favTimeRaw !== null) {
+        item.favTime = Number(favTimeRaw);
+      }
       const cntRaw: Object = rec['cnt_info'];
       if (cntRaw !== undefined && cntRaw !== null) {
         const cnt: Record<string, Object> = cntRaw as Record<string, Object>;
@@ -1452,6 +1460,87 @@ export class BiliService {
       return [];
     }
     return BiliService.parseFolderMedias(mediasRaw as Object[]);
+  }
+
+  // 稍后再看（v0.9-p3 D1）：主链读 add_at → laterTime，失败回退 /web（无 add_at，laterTime=0 由源时间规则回退 pubdate）；
+  // 未登录直接抛错（空列表会覆盖缓存），由调用方保留缓存
+  static async fetchWatchLater(): Promise<BiliVideo[]> {
+    const session: BiliSession = BiliSession.getInstance();
+    if (!session.isLogged()) {
+      throw new Error('请先登录B站账号');
+    }
+    try {
+      return await BiliService.fetchWatchLaterMain();
+    } catch (err) {
+      const error: Error = err instanceof Error ? err : new Error(String(err));
+      Logger.log('error', '稍后再看', `主链失败，回退/web: ${error.message}`);
+    }
+    return BiliService.fetchWatchLaterWeb();
+  }
+
+  private static async fetchWatchLaterMain(): Promise<BiliVideo[]> {
+    const resultStr: string = await httpGet(BILI_WATCH_LATER_URL);
+    const data: Record<string, Object> = parseApiData(resultStr);
+    const listRaw: Object = data['list'];
+    if (listRaw === undefined || listRaw === null) {
+      // 字段缺失按失败处理，交给 /web 回退链
+      throw new Error('稍后再看主链缺少 list');
+    }
+    return BiliService.parseWatchLaterRecords(listRaw as Object[], true);
+  }
+
+  static async fetchWatchLaterWeb(): Promise<BiliVideo[]> {
+    const resultStr: string = await httpGet(BILI_WATCH_LATER_WEB_URL);
+    const data: Record<string, Object> = parseApiData(resultStr);
+    const listRaw: Object = data['list'];
+    if (listRaw === undefined || listRaw === null) {
+      return [];
+    }
+    return BiliService.parseWatchLaterRecords(listRaw as Object[], false);
+  }
+
+  // 两条链条目同构（bvid/title/pic/pubdate/duration/owner/cid，BILI_NOTES §2.3 实验 20），
+  // 唯一差异是 /web 无 add_at
+  private static parseWatchLaterRecords(list: Object[], withAddAt: boolean): BiliVideo[] {
+    const items: BiliVideo[] = [];
+    for (let i: number = 0; i < list.length; i++) {
+      const rec: Record<string, Object> = list[i] as Record<string, Object>;
+      const bvidRaw: Object = rec['bvid'];
+      const bvid: string = bvidRaw === undefined || bvidRaw === null ? '' : bvidRaw as string;
+      if (bvid === '') {
+        continue;
+      }
+      const item: BiliVideo = new BiliVideo();
+      item.bvid = bvid;
+      if (rec['title'] !== undefined && rec['title'] !== null) {
+        item.title = cleanTitle(rec['title'] as string);
+      }
+      item.cover = BiliService.normalizeCover(rec);
+      if (rec['duration'] !== undefined && rec['duration'] !== null) {
+        item.duration = Number(rec['duration']);
+      }
+      if (rec['pubdate'] !== undefined && rec['pubdate'] !== null) {
+        item.pubdate = Number(rec['pubdate']);
+      }
+      if (rec['cid'] !== undefined && rec['cid'] !== null) {
+        item.cid = Number(rec['cid']);
+      }
+      if (withAddAt && rec['add_at'] !== undefined && rec['add_at'] !== null) {
+        item.laterTime = Number(rec['add_at']);
+      }
+      const ownerRaw: Object = rec['owner'];
+      if (ownerRaw !== undefined && ownerRaw !== null) {
+        const owner: Record<string, Object> = ownerRaw as Record<string, Object>;
+        if (owner['mid'] !== undefined && owner['mid'] !== null) {
+          item.ownerMid = Number(owner['mid']);
+        }
+        if (owner['name'] !== undefined && owner['name'] !== null) {
+          item.ownerName = owner['name'] as string;
+        }
+      }
+      items.push(item);
+    }
+    return items;
   }
 
   static async unfavorite(aid: number, mediaIds: number[]): Promise<void> {

@@ -207,5 +207,8 @@
   - insight_intent.json 构建期实测：srcEntry 基点 = entry/src/main/（写 `./ets/entryability/Xxx.ets` 相对 src/main 起算），路径正确则构建静默通过；insight_intent.json 按 resources/base/profile/ 固定文件名被 hvigor 自动发现，module.json5 零声明零 metadata 同样绿；srcEntry 解析失败才在构建期报错——意图声明正确性以构建绿为准，无需额外校验步骤
   - devecocli build 落盘日志的 WARN 行自带 File 信息（形态 `WARN: ArkTS:WARN File: <path>:<line>:<col>`，路径正斜杠），File: 不在后随消息行——2.3 的「WARN 行 + 后随消息行」配对是终端输出形态；解析日志文件统计告警行号须匹配 WARN 行自身，按后随行找 File 统计恒为空
 
+- v0.9-p2 自动入队+断流重连（build-only，未部署）：
+  - 「保护区零改动」diff 自查定式：`git diff -U0 -- <file> | Select-String '^@@'` 列出全部 hunk 头，旧侧计数为 0（形如 `-N,0`）即纯插入零删改——全部 hunk 旧侧皆 0 时「既有代码零改动」承诺一步成立；再按保护区行号区间与 hunk 位置逐一交叉排除重叠（比对用旧侧行号，无删改时旧新仅平移）；混入任一 `-N,M`（M>0）才需逐行细查
+
 
 （追加区条目积累后由整理轮整合进第 2/3 节对应板块并清空本区）

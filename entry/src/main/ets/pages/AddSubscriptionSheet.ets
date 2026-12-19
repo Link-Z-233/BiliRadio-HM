@@ -209,10 +209,7 @@ export struct AddSubscriptionSheet {
     this.controller.addSingleVideo(bvid, page).then((result: EnqueueResult): void => {
       this.mainBusy = false;
       this.onDismiss();
-      this.getUIContext().getPromptAction().showToast({
-        message: PlayerController.enqueueToast(result, this.controller.lastEnqueueInteractiveSkipped,
-          this.controller.lastEnqueueHasNew, this.controller.lastEnqueueHasRepositioned)
-      });
+      this.getUIContext().getPromptAction().showToast({ message: PlayerController.enqueueToast(result) });
     }).catch((): void => {
       this.mainBusy = false;
     });
@@ -467,6 +464,21 @@ export struct AddSubscriptionSheet {
     this.emitSub(sub);
   }
 
+  // 稍后再看单例源（v0.9-p3 D10）：id=watchLater:{mid}，emitSub 内按 id 去重（重复添加提示已订阅）
+  private subscribeWatchLater(): void {
+    const session: BiliSession = BiliSession.getInstance();
+    if (!session.isLogged() || session.mid <= 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '请先登录B站账号' });
+      return;
+    }
+    const sub: Subscription = new Subscription();
+    sub.type = Subscription.TYPE_WATCH_LATER;
+    sub.sourceId = session.mid;
+    sub.ownerMid = session.mid;
+    sub.title = Constants.SUB_TYPE_WATCH_LATER_LABEL;
+    this.emitSub(sub);
+  }
+
   // 一级↔二级视图切换统一走 animateTo，配合 build() 内各分支 TransitionEffect 实现层级转场
   // （二级视图右侧滑入，一级视图左滑淡出，返回反向）
   private enterFolderView(): void {
@@ -648,11 +660,11 @@ export struct AddSubscriptionSheet {
         .animation({ duration: 300, curve: Curve.EaseOut }))
     }
 
-    this.sectionTitle('我的收藏夹')
     if (!this.isLogged) {
       Text('登录 B 站账号后可订阅收藏夹')
         .fontSize(Constants.TOKEN_FONT_BODY)
         .fontColor($r('app.color.text_secondary'))
+        .margin({ top: 18 })
     } else {
       Row() {
         Text('我的收藏夹')
@@ -664,9 +676,30 @@ export struct AddSubscriptionSheet {
           .fontColor([$r('app.color.text_secondary')])
       }
       .width('100%')
+      .margin({ top: 18 })
       .padding({ top: Constants.TOKEN_SPACE_10, bottom: Constants.TOKEN_SPACE_10 })
       .onClick(() => {
         this.enterFolderView();
+      })
+
+      // 稍后再看入口（v0.9-p3 FR-022/D10）：与收藏夹同组，登录后展示；点击经 emitSub 按 watchLater:{mid} 去重
+      Row() {
+        Text(Constants.SUB_TYPE_WATCH_LATER_LABEL)
+          .fontSize(Constants.TOKEN_FONT_BODY_M)
+          .fontColor($r('app.color.text_primary'))
+          .layoutWeight(1)
+        Text('订阅')
+          .fontSize(Constants.TOKEN_FONT_BODY)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.accentColor.value)
+          .padding({ left: Constants.TOKEN_SPACE_M, right: Constants.TOKEN_SPACE_M, top: Constants.TOKEN_SPACE_6, bottom: Constants.TOKEN_SPACE_6 })
+          .borderRadius(Constants.TOKEN_RADIUS_14)
+          .backgroundColor($r('app.color.card_background'))
+      }
+      .width('100%')
+      .padding({ top: Constants.TOKEN_SPACE_10, bottom: Constants.TOKEN_SPACE_10 })
+      .onClick(() => {
+        this.subscribeWatchLater();
       })
     }
   }

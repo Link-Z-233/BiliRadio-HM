@@ -198,7 +198,7 @@ export struct HomePage {
       row.sub = sub;
       const episodes: BiliVideo[] = SubscriptionStore.loadEpisodes(sub.id);
       row.latestTitle = episodes.length > 0 ? episodes[0].title : '暂无节目';
-      row.newCount = Subscription.countNew(episodes, sub.lastSeenAt);
+      row.newCount = Subscription.countNew(sub, episodes);
       rows.push(row);
     }
     this.rowCount = rows.length;
@@ -285,16 +285,12 @@ export struct HomePage {
   // 分享视频直接入队（v0.7-p2 US5 消闪）：成功（APPENDED/STARTED/DUPLICATE）仅 toast 不开面板；
   // FAILED/异常回退开面板（面板自动重试走既有 playBv 链给失败 toast）
   private enqueueSharedVideo(bvid: string, page: number, fallback: string): void {
-    const pc: PlayerController = PlayerController.getInstance();
-    pc.addSingleVideo(bvid, page).then((result: EnqueueResult): void => {
+    PlayerController.getInstance().addSingleVideo(bvid, page).then((result: EnqueueResult): void => {
       if (result === EnqueueResult.FAILED) {
         this.openShareSheet(fallback);
         return;
       }
-      this.getUIContext().getPromptAction().showToast({
-        message: PlayerController.enqueueToast(result, pc.lastEnqueueInteractiveSkipped,
-          pc.lastEnqueueHasNew, pc.lastEnqueueHasRepositioned)
-      });
+      this.getUIContext().getPromptAction().showToast({ message: PlayerController.enqueueToast(result) });
     }).catch((): void => {
       this.openShareSheet(fallback);
     });
@@ -307,6 +303,8 @@ export struct HomePage {
 
   private persistRefreshedSub(sub: Subscription, ok: boolean): void {
     SubscriptionStore.persistRefreshedSub(sub, ok);
+    // v0.9-p2 D4：静默刷新与新增订阅首刷两路径统一经此接入自动入队编排
+    PlayerController.getInstance().autoEnqueueRefreshed(sub, ok);
     this.rebuild();
   }
 
@@ -337,12 +335,12 @@ export struct HomePage {
     });
   }
 
-  // 全源新集总数（v0.7-p2 US2）：Σ countNew(loadEpisodes, lastSeenAt)，直读 SubscriptionStore
+  // 全源新集总数（v0.7-p2 US2）：Σ countNew(源, loadEpisodes)，直读 SubscriptionStore
   private totalNewCount(): number {
     const subs: Subscription[] = SubscriptionStore.loadSubscriptions();
     let total: number = 0;
     for (let i = 0; i < subs.length; i++) {
-      total += Subscription.countNew(SubscriptionStore.loadEpisodes(subs[i].id), subs[i].lastSeenAt);
+      total += Subscription.countNew(subs[i], SubscriptionStore.loadEpisodes(subs[i].id));
     }
     return total;
   }
@@ -637,9 +635,10 @@ export struct HomePage {
     })
   }
 
-  // 订阅类型色点（v0.7-p5 US6）：按源类型映射四色（UP=蓝/收藏夹=黄/合集=紫/系列=绿）
+  // 订阅类型色点（v0.7-p5 US6）：按源类型映射四色（UP=蓝/收藏夹=黄/合集=紫/系列=绿），
+  // 稍后再看复用收藏夹黄（v0.9-p3 D10，不新增色值）
   private subTypeDotColor(type: string): Resource {
-    if (type === Subscription.TYPE_FAV) {
+    if (type === Subscription.TYPE_FAV || type === Subscription.TYPE_WATCH_LATER) {
       return $r('app.color.sub_type_fav');
     }
     if (type === Subscription.TYPE_SEASON) {
@@ -668,6 +667,20 @@ export struct HomePage {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
+          // 自动入列状态（v0.9-p3 FR-016/D8）：与标题同行，右端对齐下方小字；关闭不显示
+          // 对齐下方小字省略号须按墨迹而非布局盒（实机实测：右省略号墨迹距盒缘 ~5vp）；
+          // 两符号字形 bearing 不同，text_and_arrow_down 墨迹几乎贴盒缘，故右缩进各取 6/7
+          if (row.sub.autoEnqueueInsert === 1) {
+            SymbolGlyph($r('sys.symbol.arrow_right_to_line'))
+              .fontSize(Constants.TOKEN_FONT_TITLE)
+              .fontColor([$r('app.color.text_secondary')])
+              .margin({ right: Constants.TOKEN_SPACE_6 })
+          } else if (row.sub.autoEnqueueInsert === 2) {
+            SymbolGlyph($r('sys.symbol.text_and_arrow_down'))
+              .fontSize(Constants.TOKEN_FONT_TITLE)
+              .fontColor([$r('app.color.text_secondary')])
+              .margin({ right: Constants.TOKEN_SPACE_7 })
+          }
         }
         .width('100%')
         Text(row.latestTitle)
@@ -675,11 +688,12 @@ export struct HomePage {
           .fontColor($r('app.color.text_secondary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
           .margin({ top: 3 })
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
-      .margin({ left: Constants.TOKEN_SPACE_M, right: Constants.TOKEN_SPACE_S })
+      .margin({ left: Constants.TOKEN_SPACE_M })
       if (row.newCount > 0) {
         Text(row.newCount > 99 ? '99+' : `${row.newCount}`)
           .fontSize(Constants.TOKEN_FONT_BODY_S)
@@ -689,6 +703,7 @@ export struct HomePage {
           .borderRadius(Constants.TOKEN_RADIUS_10)
           .constraintSize({ minWidth: 20 })
           .padding({ left: Constants.TOKEN_SPACE_6, right: Constants.TOKEN_SPACE_6, top: Constants.TOKEN_SPACE_XXS, bottom: Constants.TOKEN_SPACE_XXS })
+          .margin({ left: Constants.TOKEN_SPACE_S })
       }
     }
     .layoutWeight(1)
@@ -990,7 +1005,7 @@ export struct HomePage {
                 // 会给 translate 平滑滞后（拖拽跟手变橡皮筋）；zIndex 抬升被拖行盖过邻行
                 .translate({ y: this.draggingKey === row.sub.id ? this.dragOffsetY - this.dragBaseline : 0 })
                 .zIndex(this.draggingKey === row.sub.id || this.flightKey === row.sub.id ? 1 : 0)
-            }, (row: SubRow) => `${row.sub.id}_${row.latestTitle}_${row.newCount}_${row.sub.cover}`)
+            }, (row: SubRow) => `${row.sub.id}_${row.latestTitle}_${row.newCount}_${row.sub.cover}_${row.sub.autoEnqueueInsert}`)
               .onMove((from: number, to: number): void => {
                 this.applyDragOrder(from, to);
               })

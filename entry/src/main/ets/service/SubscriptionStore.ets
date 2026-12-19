@@ -161,6 +161,10 @@ export class SubscriptionStore {
           if (sub.folderOwnerName !== '') {
             disk[i].folderOwnerName = sub.folderOwnerName;
           }
+          // 入列水位只进不退（v0.9-p3 D5）：防页面旧副本覆盖 PlayerController 已推进的值
+          if (sub.autoEnqueueSince > disk[i].autoEnqueueSince) {
+            disk[i].autoEnqueueSince = sub.autoEnqueueSince;
+          }
           break;
         }
       }
@@ -174,8 +178,8 @@ export class SubscriptionStore {
     SubscriptionStore.saveSubscriptions(alive);
   }
 
-  // 刷新单个订阅：按类型分发拉取（UP 合并双链后按发布时间倒序，fav/season/series 保留接口返回序），
-  // 更新刷新时间与最新发布时间
+  // 刷新单个订阅：按类型分发拉取（UP 合并双链后按发布时间倒序，fav/season/series 保留接口返回序，
+  // watchLater 单请求返回接口序），更新刷新时间与最新发布时间
   // ponytail: 契约——四类源统一「近期一页」语义（up=30/fav=20/season=20/series=30），
   // saveEpisodes 整体覆盖写，sub_cache 只存近期条目；单集播放按需 fetchVideoInfo+取流；
   // 超过页大小的新集会少计（播客语义可接受）；SourcePage 滚动追加更老条目时只进内存不写缓存
@@ -214,6 +218,8 @@ export class SubscriptionStore {
     } else if (sub.type === Subscription.TYPE_SERIES) {
       items = await BiliService.fetchSeriesVideos(sub.ownerMid, sub.sourceId, 1, true);
       sub.totalCount = BiliService.getSeasonTotal(sub.sourceId);
+    } else if (sub.type === Subscription.TYPE_WATCH_LATER) {
+      items = await BiliService.fetchWatchLater();
     } else {
       throw new Error(`未知订阅类型: ${sub.type}`);
     }
@@ -226,6 +232,17 @@ export class SubscriptionStore {
     }
     if (maxPubdate > 0) {
       sub.latestPubAt = maxPubdate;
+    }
+    // 自动入列首次基线（v0.9-p3 D5）：开启但缓存为空（水位 0）时，首次刷新成功补源时间水位，存量不补入列
+    if (sub.autoEnqueueInsert !== 0 && sub.autoEnqueueSince === 0) {
+      let maxSourceTime: number = 0;
+      for (let i = 0; i < items.length; i++) {
+        const sourceTime: number = Subscription.sourceTimeOf(sub.type, items[i]);
+        if (sourceTime > maxSourceTime) {
+          maxSourceTime = sourceTime;
+        }
+      }
+      sub.autoEnqueueSince = maxSourceTime;
     }
     // 收藏夹/合集列表接口不返回封面与 UP 名，用最新一集回填
     if (sub.cover === '' && items.length > 0 && items[0].cover !== '') {

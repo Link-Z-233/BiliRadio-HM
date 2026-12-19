@@ -118,6 +118,6 @@ BiliRadio — HarmonyOS NEXT 单模块 B 站电台应用。本文件是 AI 代�
 
 ## 参考项目
 
-- `../../GitHub/PiliPlus` — Flutter 哔哩哔哩客户端（音质档位/设置交互参考）
+- `../../GitHub/PiliPlus` — Flutter 哔哩哔哩客户端
 - `../../bili/bilibili-API-collect` — 社区 B 站 API 文档合集备份（历史快照可能过时，仅作旁证，以 `BILI_NOTES.md` 实测为准）
 - `../../bili/API` — B 站 PC/安卓客户端解包逆向工作区（业务接口须自行逆向实测，根目录 `接口调用学习笔记.md` 为既有逆向文档；逆向测试结论除补录 `BILI_NOTES.md` 外，须同步维护该笔记）

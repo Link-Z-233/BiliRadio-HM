@@ -7,6 +7,8 @@ import { MediaSession } from './MediaSession';
 import { SleepTimerController } from './SleepTimerController';
 import { BiliVideo } from '../model/BiliVideo';
 import { PlayHistoryItem } from '../model/PlayHistoryItem';
+import { Subscription } from '../model/Subscription';
+import { SubscriptionStore } from './SubscriptionStore';
 import { AudioTrack, AudioQuality, LoudnessData, QualityTier, ResolvedAudio } from '../model/AudioQuality';
 
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -1177,6 +1179,141 @@ export class PlayerController {
     return EnqueueResult.APPENDED;
   }
 
+  // v0.9-p3 FR-008/FR-011/FR-014 刷新自动入列编排：三入口（HomePage 静默刷新/新增订阅首刷、
+  // SourcePage 下拉刷新、SettingsPage 导入刷新）统一回调此方法；全程静默零状态文案仅日志，
+  // 空新集零操作零持久化；磁盘权威读（D4）：以 subscriptions.json 记录为准，入参实例可能滞后；
+  // v0.9-p3 D6：仅 autoEnqueueInsert≠0 且存在待处理（源时间>水位）时执行，无待处理不推水位零操作
+  autoEnqueueRefreshed(sub: Subscription, ok: boolean): void {
+    if (!ok) {
+      return;
+    }
+    const subs: Subscription[] = SubscriptionStore.loadSubscriptions();
+    let record: Subscription | undefined = undefined;
+    for (let i = 0; i < subs.length; i++) {
+      if (subs[i].id === sub.id) {
+        record = subs[i];
+        break;
+      }
+    }
+    if (record === undefined) {
+      Logger.log('player', 'autoEnqueue skip', 'no-record');
+      return;
+    }
+    // 三态语义（v0.9-p3 D4）：0=关闭，1=下一项 / 2=队列末
+    if (record.autoEnqueueInsert === 0) {
+      Logger.log('player', 'autoEnqueue skip', 'off');
+      return;
+    }
+    if (record.autoEnqueueSince <= 0) {
+      Logger.log('player', 'autoEnqueue skip', 'no-baseline');
+      return;
+    }
+    const since: number = record.autoEnqueueSince;
+    // 闭包内按源取时间，undefined 收窄不外传闭包，先取标量
+    const recordType: string = record.type;
+    const all: BiliVideo[] = SubscriptionStore.loadEpisodes(sub.id);
+    // 待处理过滤按源时间（v0.9-p3 D3/D6）：收藏夹/稍后再看取加入时间、其余取发布时间；
+    // 水位推进取本次全部待处理条目的最大源时间（被去重/跳过条目同样计入）
+    const fresh: BiliVideo[] = [];
+    let newSince: number = since;
+    for (let i = 0; i < all.length; i++) {
+      const sourceTime: number = Subscription.sourceTimeOf(recordType, all[i]);
+      if (sourceTime > since) {
+        fresh.push(all[i]);
+        if (sourceTime > newSince) {
+          newSince = sourceTime;
+        }
+      }
+    }
+    if (fresh.length === 0) {
+      Logger.log('player', 'autoEnqueue skip', 'no-new');
+      return;
+    }
+    // 入队时序按源时间旧→新（v0.9-p3 FR-013）
+    fresh.sort((a: BiliVideo, b: BiliVideo): number =>
+      Subscription.sourceTimeOf(recordType, a) - Subscription.sourceTimeOf(recordType, b));
+    const toEnqueue: BiliVideo[] = [];
+    let dupCount: number = 0;
+    let playedCount: number = 0;
+    let interactiveCount: number = 0;
+    for (let i = 0; i < fresh.length; i++) {
+      const item: BiliVideo = fresh[i];
+      if (item.isInteractive) {
+        interactiveCount++;
+      } else if (this.indexOfItem(item.bvid, item.page) >= 0) {
+        dupCount++;
+      } else if (this.isPlayedInHistory(item)) {
+        // 跳过已播固定开启（v0.9-p3 FR-017/D7）：完播状态只查 playHistory
+        playedCount++;
+      } else {
+        toEnqueue.push(item);
+      }
+    }
+    // 水位推进先落盘（D2）：有新集即持久化，入队为空同样推进，防过滤条目每轮重扫
+    record.autoEnqueueSince = newSince;
+    SubscriptionStore.saveSubscriptions(subs);
+    if (toEnqueue.length === 0) {
+      Logger.log('player', 'autoEnqueue noop',
+        `fresh=${fresh.length} dup=${dupCount} played=${playedCount} interactive=${interactiveCount}` +
+        ` since=${since} new=${newSince}`);
+      return;
+    }
+    // 每源插入位置（D12）：读订阅字段，非全局键
+    const insertMode: number = record.autoEnqueueInsert;
+    if (this.playlist.length === 0) {
+      // 队列空（D5）：纯生成队列不起播，镜像 loadPlaylistAndPlay 空歌单复位面（随机/前进历史、
+      // 指定队列、会话已播、进度全清）；lastIndex 传 -1：空队列无当前条目，
+      // 防 AppStore 恢复优先读 KEY_LAST_INDEX 指到新队列外
+      this.playlist = toEnqueue.slice(0);
+      this.playlistVersion++;
+      this.shuffleHistory = [];
+      this.forwardHistory = [];
+      this.sessionPlayedSet.clear();
+      this.designatedNextQueue = [];
+      this.currentIndex = -1;
+      this.isPrepared = false;
+      this.setPlaying(false);
+      this.currentTime = 0;
+      this.duration = 0;
+      AppStore.savePlaylistFile(this.playlist, -1, 0, this.currentQualityCode, this.designatedNextQueue);
+    } else {
+      // 队列非空：mode 0 纯追加队尾；mode 1 当前播放之后（复用 insertAfterCurrent 游程定位与
+      // designatedNextQueue 前插登记语义）；currentIndex 与播放状态零改动
+      let insertAt: number = this.playlist.length;
+      let afterCurrent: boolean = false;
+      if (insertMode === 1 && this.currentIndex >= 0) {
+        const groups: number[][] = this.getQueueEntryGroups();
+        for (let g = 0; g < groups.length; g++) {
+          if (groups[g].indexOf(this.currentIndex) >= 0) {
+            insertAt = groups[g][groups[g].length - 1] + 1;
+            afterCurrent = true;
+            break;
+          }
+        }
+      }
+      this.playlist = this.playlist.slice(0, insertAt).concat(toEnqueue, this.playlist.slice(insertAt));
+      this.playlistVersion++;
+      if (afterCurrent) {
+        const designatedKeys: string[] = [];
+        for (let i = 0; i < toEnqueue.length; i++) {
+          designatedKeys.push(BiliVideo.itemKeyOf(toEnqueue[i].bvid, toEnqueue[i].page));
+        }
+        this.designatedNextQueue = designatedKeys.concat(this.designatedNextQueue);
+      }
+      AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.designatedNextQueue);
+    }
+    Logger.log('player', 'autoEnqueue enqueue',
+      `count=${toEnqueue.length} fresh=${fresh.length} dup=${dupCount} played=${playedCount}` +
+      ` interactive=${interactiveCount} mode=${insertMode} since=${since} new=${newSince}`);
+    this.emitUi();
+  }
+
+  // v0.9-p3 FR-014 已播判定：历史存在同复合键记录且 progress≠0（-1=听完、>0=中途）视为已播
+  private isPlayedInHistory(item: BiliVideo): boolean {
+    const idx: number = this.indexOfPlayHistory(item.bvid, item.page);
+    return idx >= 0 && this.playHistory[idx].progress !== 0;
+  }
+
   // 续播起点查询（play-history-progress plan R4 契约，复合键分P 粒度）：条目存在且 progress>0 且 ≠-1 且（duration>0 时
   // progress < duration×PLAY_COMPLETE_RATIO）→ progress×1000；否则 0。纯查询，无副作用
   getResumeMsFor(bvid: string, page: number): number {
@@ -2005,7 +2142,7 @@ export class PlayerController {
         urls = result.urls;
         Logger.log('player', 'reconnect resolve', `qn=${result.id} source=${result.source} urls=${urls.length}`);
       }
-      // 响度增益前置（v0.8-p5 同款，FR-004）：openStreamWithRetry 前存进期望值，旁路 prepared 时落地
+      // 响度增益前置（v0.8-p5 同款，FR-010）：openStreamWithRetry 前存进期望值，旁路 prepared 时落地
       standby.setLoudnessGainDb(this.computeVolumeGainDb());
       await this.openStreamWithRetry(standby, urls);
       if (token !== this.loadToken) {
@@ -2533,12 +2670,11 @@ export class PlayerController {
     this.emitUi();
   }
 
-  // 批量移动（v0.7-p1 US1）：选中扁平下标就地重排——toEnd 移到队尾，否则移到当前播放条目游程之后；
-  // 越界下标自然丢弃（与 entries 失步防御），当前播放条目游程内下标剔除（当前条目原位不动，
-  // 游程识别复用 getQueueEntryGroups 单一来源）；movers 与 kept 各自保序重组；
-  // currentIndex 以当前条目复合键在重组后线性重定位（非下标换算）；不动播放器不打断播放；
-  // 随机模式的 shuffleHistory/forwardHistory 为复合键存储，键不随重组失效，零处理；
-  // designatedNextQueue 随移动同步（见函数内注释），保证随机模式下移动同样兑现为下一首
+  // 批量移动（v0.7-p1 US1 / v0.9-p2 US5）：选中扁平下标委托「定位放置」——toEnd 移到队尾，
+  // 否则按播放方向放到当前游程之前（逆序）/之后（其余）；越界下标自然丢弃（与 entries 失步防御），
+  // 当前游程内下标由定位放置排除（不能移动自身）；currentIndex 以当前条目复合键在重组后线性重定位
+  // （非下标换算）；不动播放器不打断播放；随机模式的 shuffleHistory/forwardHistory 为复合键存储，
+  // 键不随重组失效，零处理；designatedNextQueue 在定位放置内同步，随机模式下移动同样兑现为下一首
   moveFlatItems(indices: Set<number>, toEnd: boolean): number {
     if (indices.size === 0 || this.playlist.length === 0) {
       return 0;

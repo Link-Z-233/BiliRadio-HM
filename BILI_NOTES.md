@@ -22,7 +22,9 @@ B 站 API 探索唯一沉淀点。三段式：§1 本项目（BiliRadio）在用
 | `GET api.bilibili.com/x/space/wbi/acc/info` | UP 主信息 | WBI 签名 | `-352` 频发：最多 3 轮「WBI acc/info → card 兜底」，轮间重置 buvid 指数退避 |
 | `GET api.bilibili.com/x/web-interface/card` | UP 信息兜底 | WBI 签名 | acc/info 风控失败后的降级 |
 | `GET api.bilibili.com/x/v3/fav/folder/created/list-all` | 收藏夹列表 | 登录 Cookie | AddSubscriptionSheet |
-| `GET api.bilibili.com/x/v3/fav/resource/list` | 收藏夹条目 | 匿名可查公开夹 | 无 rights 类逐条权限字段，仅 `attr`(int)；本项目只滤 `attr&1`（失效）与「已失效视频」标题，不含会员标记——收藏夹可下发大会员专限 UGC 进入订阅列表（用户领域知识，待实测） |
+| `GET api.bilibili.com/x/v2/history/toview` | 稍后再看列表（主链） | 登录 Cookie | `data.list[]` 含 `add_at`（加入时间戳）/`pubdate`/`pages`；列表容量固定，超出范围的旧条目不下发；字段依据社区文档与 PiliPlus 模型旁证（§3.18） |
+| `GET api.bilibili.com/x/v2/history/toview/web` | 稍后再看列表（回退） | 登录 Cookie | `list[]` **无 `add_at`**（biliRelay 登录态实测键名见 §2.3 实验 20）；加入时间缺失回退 `pubdate` |
+| `GET api.bilibili.com/x/v3/fav/resource/list` | 收藏夹条目 | 匿名可查公开夹 | 无 rights 类逐条权限字段，仅 `attr`(int)；本项目只滤 `attr&1`（失效）与「已失效视频」标题，不含会员标记——收藏夹可下发大会员专限 UGC 进入订阅列表（用户领域知识，待实测）；条目 `fav_time`=加入收藏夹时间（§2.3 实验 20），`pubtime`=发布时间 |
 | `POST api.bilibili.com/x/v3/fav/resource/deal` | 收藏/取消收藏 | 登录 Cookie + bili_jct | |
 | `GET api.bilibili.com/x/polymer/web-space/seasons_series_list` | 合集/系列列举 | **无需 WBI（带签名反致 -400，见 §3.1）** | 匿名裸请求 code=0 正常（2026-10 核查） |
 | `GET api.bilibili.com/x/polymer/web-space/seasons_archives_list` | 合集条目 | 匿名 | `season_id` 单参数即可，meta 自带 mid/名称/总数 |
@@ -529,10 +531,37 @@ csrf 用**新** bili_jct。落盘前必须 nav 验证（本项目现有事务）
 - **直链时效实测**（真机晚间日志 12 样本）：DASH 音频直链 URL **不带 `expires` 参数、带 `deadline`**（绝对过期时刻，URL query 可解析）；TTL = deadline − 签发时刻 = **7200s 恒定**（12/12 样本 7199–7200s，抖动 ≤1s）。**两起事故错误时刻均在各自链 deadline 之后**：11-27 链 12:41:43 签发 → deadline ≈14:41:43，14:44:27 报错 = 过期后 2m44s（期间内核靠预读缓冲续命约 2 分钟才真停）；11-25 链龄 ≥2h46m 亦已过 deadline → **5411006 时效根因坐实**，并经**受控复现终局确认**：暂停过夜 8h20m 后恢复旧链（过期 7h23m），暂停时预留缓冲先喂 19s，随后 5411006（CDN 拒绝续读）→ 内核续耗缓冲 ~110s 真停 → 停 3 分钟后媒体服务以 `currentTime`=流声明时长 送 `completed`。附实测：暂停期间进程冻结但媒体会话携缓冲存活（日志无重初始化），**恢复后短时出声 ≠ 链可用**（在吃缓冲），取证/验证须覆盖缓冲边缘（~2 分钟）
 - **守卫已修**（v0.8-p5 bugfix#2）：completed 守卫判定源从 `currentTime`（可被跳变 tick 污染）改为持久化位置见证 `lastPersistedPosMs` + 一个保存节拍容差，premature 路径回滚跳变位置再落盘；残余风险与修复细节见 `spec/v0.8-part5-volume-balance/bugfix.md` 条目 2。**真机验证通过**（受控复现）：守卫命中 `premature completed`（pos=duration vs persisted=21%），回滚落盘，无误标无跳歌，错误 toast 正常上报
 - **链龄换链已实施**（v0.8-p6，`spec/v0.8-part6-link-age-refresh/`）：`deadline` 于 resolve 时从直链 URL query 解析入 `ResolvedAudio.deadlineSec`，恢复续播前判定「本集剩余播放时长 > deadline 余量」，命中经 setQualityTier 旁路静默换新链精确续播（失败回退旧链），短暂停零开销、判定与换链全程留日志；「IO 错误自动重取」维持否决
-- **播中 5400103 断流（链有效形态，区别于 5411006 链过期）**（12-16 08:57 真机日志实证 `biliradio_log_20261216_085833.txt`）：播放 BV1jakQzhEhe 至第 6 分钟（心跳 sec=615），AVPlayer 上报 `error code=5400103`（`AVERR_IO`，I/O error）——**链 deadline 尚余 34 分钟**（非链过期），同期心跳接口全程 HTTP 200（应用网络层正常），判定为拉流连接瞬时断（CDN/网络抖动）；频率约六天一次（该日志覆盖 12-10 至 12-16）。与 5411006 的区分：5411006 = 链过期后 CDN 拒绝续读（恢复场景已由链龄换链根治）；5400103 = 链有效播中 IO 断流，链龄判定覆盖不了。工程结论：`spec/v0.9-part2/` 断流重连（首版触发码仅 5400103）覆盖此形态——以本实测为据推翻 v0.8-p6「IO 错误自动重取」维持否决，推翻面仅限本形态（5411006 播中过期/超 2 小时条目维持原拍板）
+- **播中 5400103 断流（链有效形态，区别于 5411006 链过期）**（12-16 08:57 真机日志实证 `biliradio_log_20261216_085833.txt`）：播放 BV1jakQzhEhe 至第 6 分钟（心跳 sec=615），AVPlayer 上报 `error code=5400103`（`AVERR_IO`，I/O error）——**链 deadline 尚余 34 分钟**（非链过期），同期心跳接口全程 HTTP 200（应用网络层正常），判定为拉流连接瞬时断（CDN/网络抖动）；频率约六天一次（该日志覆盖 12-10 至 12-16）。与 5411006 的区分：5411006 = 链过期后 CDN 拒绝续读（恢复场景已由链龄换链根治）；5400103 = 链有效播中 IO 断流，链龄判定覆盖不了。工程结论：`spec/v0.9-part2-auto-enqueue-reconnect/` 断流重连（首版触发码仅 5400103）覆盖此形态——以本实测为据推翻 v0.8-p6「IO 错误自动重取」维持否决，推翻面仅限本形态（5411006 播中过期/超 2 小时条目维持原拍板）
 
 ### 3.16 view -404 可为瞬时假象（真机日志实证，失效误标根因）
 
 - 同一 bvid 三次 `GET /x/web-interface/view` 均 **HTTP 200 包体 code=-404**（间隔数分钟至数小时，跨 Wi-Fi/蜂窝两种网络），按 §1 判定源标失效；用户随后从历史点播同一 bvid **正常取流起播**——view -404 不能视为永久失效，存在瞬时/可恢复形态（是否风控/网络路径相关未定位）
 - 工程结论（已修，`spec/v0.8-part6-link-age-refresh/bugfix.md` 条目 1）：失效标记（invalidSet）须有自愈路径——出声即摘标，否则瞬时 -404 造成 X 标记永久残留且指定下一首队列僵尸条目被重弹
+
+### 3.17 合集/系列更新信号与 meta.ptime 语义（更新检测前置调查）
+
+**合集/系列可中途加入已投稿视频（结构性事实）**：
+
+- 合集：创作中心 `season/section/episodes/add` 以任意 `aid`+`cid` 加入小节，`season/section/edit` 的 `sorts` 可重排，`season_id`/`section_id` 置 `null` 可移除（API-collect 文档记录）。投稿列表 `season_add_state`（0 可加/1 不可加）为唯一限制。
+- 系列：meta 带 `creator:"auto"` 与 `keywords`/`raw_keywords`，按关键词自动聚合，UP 改标题即可让旧视频进出。
+- 结论：两类源的条目组成与顺序都与 `pubdate` 无关，`pubdate` 不能表达“集合发生变化”。
+
+**meta.ptime 实测（匿名请求 `seasons_archives_list`，带 UA/Referer；9 个合集样本）**：
+
+- `meta.ptime` 恒等于 `max(archives.pubdate)`，9/9 成立。
+- 反例 `season_id=9792630`（44 条）：最大 `pubdate` 位于**第 1 条**，最后一条更早，`ptime` 取前者——证明是对全体取最大值，不是“最后一条”。
+- 不是创建时间：`season_id=9006176` 内容始于更早月份，`ptime` 却是最近一次发布；不是“加入时间”：补加旧视频不抬高 `max`，`ptime` 不变。
+- 空间合集页 `div.stats` 的“x小时前更新”由前端以 `ptime` 算相对时间，接口不返回该字符串，也无 `mtime`/`last_update_ts`（系列才有）。
+- 语义：`ptime` = 合集内最新一条内容的发布时间（定时发布时随 `pubdate` 生效时刻走）。
+
+**page_size**：`seasons_archives_list` 的 `page_size=50` 可一页返回全部 43 条（上限≥50），全量抓取可压到 1–2 页。
+
+**待验证**：补加旧视频是否触发 `DYNAMIC_TYPE_UGC_SEASON` 动态；系列 `last_update_ts` 与新增条目的对应关系；收藏夹 `pubtime`/`fav_time`/`ctime` 的实测覆盖率与 `mtime` 一致性。
+
+### 3.18 稍后再看列表字段与回退链（v0.9-p3 前置）
+
+- 主链 `x/v2/history/toview`：响应 `data.list[]` 含 `add_at`（加入稍后再看时间戳）、`pubdate`（稿件发布时间）、`pages[]`（分P）、`owner.mid/name`、`cid`、`progress`；`data.count` 为列表总数。字段依据：bilibili-API-collect `docs/historytoview/toview.md` 响应模型。
+- 回退链 `x/v2/history/toview/web`：biliRelay 登录态实测键名为 `desc/pubdate/owner.name/duration/pic/pages/videos/cid`（§2.3 实验 20），**无 `add_at`**——无法区分「新加入」与「旧视频」。
+- 本项目实现（D1）：优先主链读 `add_at → laterTime`；主链失败或字段缺失回退 `/web`，此时 `laterTime=0`，由统一源时间规则回退 `pubdate`（保守不误报）。**本轮实施环境无登录态，未做真机接口实测**；真机登录后按日志「稍后再看主链失败」与 `add_at` 命中率回填本节。
+- 未实测项：主链在应用侧登录态下的可用性、`add_at` 覆盖率、列表容量上限、移除条目后的刷新表现。
 

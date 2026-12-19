@@ -178,6 +178,12 @@ struct Index {
         }
         .hideTitleBar(true)
         .mode(NavigationMode.Stack)
+        // NavBar 重新可见（源页 pop）时发 tick（v0.9-p3 FR-016）：隐藏期间的写入不补发，回到首页可靠重算
+        .onNavBarStateChange((isVisible: boolean): void => {
+          if (isVisible) {
+            connectNum(Constants.AS_HOME_REFRESH_TICK, 0).value = Date.now();
+          }
+        })
         .width('100%')
         .layoutWeight(1)
       }

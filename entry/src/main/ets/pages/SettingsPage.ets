@@ -333,6 +333,8 @@ export struct SettingsPage {
         if (ok) {
           SubscriptionStore.persistRefreshedSub(sub, true);
         }
+        // v0.9-p2 D4：导入刷新回调接入自动入队编排（失败由编排内部静默跳过）
+        PlayerController.getInstance().autoEnqueueRefreshed(sub, ok);
       }).then((): void => {
         tick.value++;
       }).catch((): void => {

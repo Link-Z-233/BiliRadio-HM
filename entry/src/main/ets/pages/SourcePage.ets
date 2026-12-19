@@ -14,6 +14,7 @@ import { SelectLogic, LongPressGuard, SweepSession, RowDragSession, EdgeAutoScro
 import { connectNum, connectStr, NumState, StrState } from '../service/V2State';
 import { CoverThumb } from '../component/CoverThumb';
 import { SelectCheckbox } from '../component/SelectCheckbox';
+import { ListRow } from '../component/ListRow';
 
 // 拖选边缘带定位用 List 组件 id（checkSweepEdge 与 .id() 同源）
 const SWEEP_LIST_ID: string = 'sourcePageList';
@@ -78,7 +79,7 @@ function refreshIndicatorBuilder(params: RefreshHintParams) {
 }
 
 // 源详情：剧集列表（新在上）/ NEW 徽标 / 已播标记 / 顶栏 ··· 菜单（刷新/取消订阅）/ 多选批量入队
-// 四类订阅（UP/收藏夹/合集/系列）统一支持触底「加载更早」（按需翻页，只进内存不写缓存）
+// 五类订阅（UP/收藏夹/合集/系列/稍后再看）统一列表；前四类支持触底「加载更早」，稍后再看为接口全量不翻页
 @ComponentV2
 struct SourcePage {
   @Local accentColor: StrState =
@@ -110,6 +111,8 @@ struct SourcePage {
   // 最近一次触底页的实际来源：APP 链稀疏（服务端钳 ps 至 20），仅 Web 链短页才是权威到底
   private upOlderViaWeb: boolean = false;
   @Local sub: Subscription = new Subscription();
+  // 每源自动入列选单（v0.9-p3 FR-008/D8）：··· 菜单「自动入列」触发，写 autoEnqueueInsert 三态
+  @Local showInsertPosSheet: boolean = false;
   // 已播集契约同 selectedKeys：V2 @Local 赋值观测不观测 Set 内部变更，整体换引用驱动行上标记即时刷新
   @Local playedSet: Set<string> = new Set<string>();
   // 队列现存 bvid 集（v0.9-p2 D6）：契约同 playedSet，整体换引用驱动「已入队」图标刷新
@@ -153,6 +156,9 @@ struct SourcePage {
     if (this.sub.type === Subscription.TYPE_FAV) {
       return '收藏夹';
     }
+    if (this.sub.type === Subscription.TYPE_WATCH_LATER) {
+      return Constants.SUB_TYPE_WATCH_LATER_LABEL;
+    }
     if (this.sub.type === Subscription.TYPE_SEASON) {
       return '合集';
     }
@@ -163,7 +169,7 @@ struct SourcePage {
     if (this.sub.type === Subscription.TYPE_UP) {
       return $r('app.color.sub_type_up');
     }
-    if (this.sub.type === Subscription.TYPE_FAV) {
+    if (this.sub.type === Subscription.TYPE_FAV || this.sub.type === Subscription.TYPE_WATCH_LATER) {
       return $r('app.color.sub_type_fav');
     }
     if (this.sub.type === Subscription.TYPE_SEASON) {
@@ -176,7 +182,7 @@ struct SourcePage {
     if (this.sub.type === Subscription.TYPE_UP) {
       return $r('app.color.sub_type_up_tint');
     }
-    if (this.sub.type === Subscription.TYPE_FAV) {
+    if (this.sub.type === Subscription.TYPE_FAV || this.sub.type === Subscription.TYPE_WATCH_LATER) {
       return $r('app.color.sub_type_fav_tint');
     }
     if (this.sub.type === Subscription.TYPE_SEASON) {
@@ -194,8 +200,9 @@ struct SourcePage {
     return this.playedSet.has(item.bvid);
   }
 
+  // 判新按源时间（v0.9-p3 D3）：收藏夹取加入时间、稍后再看取加入时间、其余取发布时间
   private isNew(item: BiliVideo): boolean {
-    return this.seenBefore > 0 && item.pubdate > this.seenBefore;
+    return this.seenBefore > 0 && Subscription.sourceTimeOf(this.sub.type, item) > this.seenBefore;
   }
 
   // 进出多选统一入口（v0.5-p2-1 FR-005）：全链路（行首勾选框宽度/透明度、顶栏双态、底部操作条）
@@ -495,10 +502,13 @@ struct SourcePage {
     this.olderPage = 1;
     this.upWebLastPage = 0;
     // 触底门槛按类型区分：
+    // - 稍后再看：接口一次返回全量，不支持翻页（v0.9-p3 D10）
     // - UP/FAV：只要缓存非空即允许触底尝试（UP 的 APP 链服务端钳 ps 至 20 致短页假到底，
     //   Web 降级链无游标无法预知总页数；FAV 刷新只抓第一页且过滤失效视频，短页是正常现象）
     // - SEASON/SERIES：缓存达满页才可能有更早内容，短页即已到最早
-    if (this.sub.type === Subscription.TYPE_FAV || this.sub.type === Subscription.TYPE_UP) {
+    if (this.sub.type === Subscription.TYPE_WATCH_LATER) {
+      this.canLoadOlder = false;
+    } else if (this.sub.type === Subscription.TYPE_FAV || this.sub.type === Subscription.TYPE_UP) {
       this.canLoadOlder = cached.length > 0;
     } else {
       this.canLoadOlder = cached.length >= this.olderPageSize();
@@ -637,6 +647,8 @@ struct SourcePage {
     this.refreshing = true;
     SubscriptionStore.refreshSubscription(this.sub).then((): void => {
       SubscriptionStore.persistRefreshedSub(this.sub, true);
+      // v0.9-p2 D4：下拉刷新成功路径接入自动入队编排
+      this.controller.autoEnqueueRefreshed(this.sub, true);
       this.loadFromCache();
       this.refreshing = false;
       this.getUIContext().getPromptAction().showToast({ message: Constants.TOAST_REFRESHED });
@@ -650,7 +662,7 @@ struct SourcePage {
     });
   }
 
-  // 触底加载更早：四类订阅统一分派（页号越大越老），只进内存不写缓存。
+  // 触底加载更早：按类型分派（页号越大越老），只进内存不写缓存；稍后再看不支持翻页（canLoadOlder 恒 false）。
   // 失败进入 3 秒冷却（LOAD_OLDER_FAIL_COOLDOWN_MS）：ArkUI onReachEnd 在按住底端时每帧重触发，
   // 冷却窗口物理上杜绝链式重试打爆风控
   private loadOlder(): void {
@@ -995,6 +1007,18 @@ struct SourcePage {
           .backgroundColor($r('app.color.card_background'))
           .justifyContent(FlexAlign.Center)
           .margin({ left: Constants.TOKEN_SPACE_M })
+          // ponytail: 选单挂标题 Row 同 SettingsPage 单挂稳定模式（挂根容器实测自动关闭）
+          .bindSheet(this.showInsertPosSheet, this.insertPosSheet(), {
+            height: SheetSize.FIT_CONTENT,
+            dragBar: true,
+            showClose: false,
+            backgroundColor: Color.Transparent,
+            maskColor: $r('app.color.mask_heavy'),
+            preferType: SheetType.BOTTOM,
+            onDisappear: (): void => {
+              this.showInsertPosSheet = false;
+            }
+          })
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
@@ -1189,6 +1213,87 @@ struct SourcePage {
     .margin(Constants.TOKEN_SPACE_XXS)
   }
 
+  // 每源自动入列三态写回（v0.9-p3 FR-008/D4）：磁盘权威单点写回，防在途刷新整表覆盖
+  private setInsertPos(index: number): void {
+    this.sub.autoEnqueueInsert = index;
+    // 开启基线（v0.9-p3 FR-019/D5）：无水位时取当前缓存最大源时间为基线，存量不补入列；
+    // 缓存为空保持 0，首次刷新成功后由 SubscriptionStore 补齐
+    if (index !== 0 && this.sub.autoEnqueueSince === 0) {
+      let maxSourceTime: number = 0;
+      const cached: BiliVideo[] = SubscriptionStore.loadEpisodes(this.sub.id);
+      for (let i = 0; i < cached.length; i++) {
+        const sourceTime: number = Subscription.sourceTimeOf(this.sub.type, cached[i]);
+        if (sourceTime > maxSourceTime) {
+          maxSourceTime = sourceTime;
+        }
+      }
+      this.sub.autoEnqueueSince = maxSourceTime;
+    }
+    const disk: Subscription[] = SubscriptionStore.loadSubscriptions();
+    for (let i = 0; i < disk.length; i++) {
+      if (disk[i].id === this.sub.id) {
+        disk[i].autoEnqueueInsert = index;
+        // 水位只进不退：同 persistRefreshedSub，防页面旧副本覆盖已推进值
+        if (this.sub.autoEnqueueSince > disk[i].autoEnqueueSince) {
+          disk[i].autoEnqueueSince = this.sub.autoEnqueueSince;
+        }
+        break;
+      }
+    }
+    SubscriptionStore.saveSubscriptions(disk);
+    this.showInsertPosSheet = false;
+    // 立即通知首页重算状态图标（v0.9-p3 FR-016）：不依赖源页 onHidden，Sheet 关闭后立即生效
+    connectNum(Constants.AS_HOME_REFRESH_TICK, 0).value = Date.now();
+  }
+
+  // 自动入列选单（v0.9-p3 FR-008/D8）：三行 ListRow 与播放顺序面板同款，任一位置即开启、关闭即停用
+  @Builder
+  private insertPosSheet() {
+    Column() {
+      Text(Constants.MENU_LABEL_AUTO_ENQUEUE)
+        .fontSize(Constants.TOKEN_FONT_TITLE)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.text_primary'))
+        .margin({ bottom: Constants.TOKEN_SPACE_14 })
+
+      Text(Constants.AUTO_ENQUEUE_SHEET_HINT)
+        .fontSize(Constants.TOKEN_FONT_BODY_S)
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .margin({ bottom: Constants.TOKEN_SPACE_M })
+      ListRow({
+        title: Constants.AUTO_ENQUEUE_OPTION_OFF,
+        selected: this.sub.autoEnqueueInsert === 0,
+        showDivider: true,
+        rowAction: (): void => {
+          this.setInsertPos(0);
+        }
+      })
+      ListRow({
+        title: Constants.AUTO_ENQUEUE_OPTION_NEXT,
+        rowIcon: $r('sys.symbol.arrow_right_to_line'),
+        selected: this.sub.autoEnqueueInsert === 1,
+        showDivider: true,
+        rowAction: (): void => {
+          this.setInsertPos(1);
+        }
+      })
+      ListRow({
+        title: Constants.AUTO_ENQUEUE_OPTION_END,
+        rowIcon: $r('sys.symbol.text_and_arrow_down'),
+        selected: this.sub.autoEnqueueInsert === 2,
+        rowAction: (): void => {
+          this.setInsertPos(2);
+        }
+      })
+    }
+    .width('100%')
+    .padding(Constants.TOKEN_SPACE_20)
+    .backgroundColor($r('app.color.sheet_panel_background'))
+    .backdropBlur(Constants.GLASS_BLUR)
+    .border({ width: { top: 1 }, color: $r('app.color.sheet_top_separator') })
+  }
+
   @Builder
   private moreMenuBuilder() {
     Menu() {
@@ -1204,6 +1309,10 @@ struct SourcePage {
       MenuItem({ content: Constants.MENU_LABEL_REFRESH })
         .onClick(() => {
           this.refreshSource();
+        })
+      MenuItem({ content: Constants.MENU_LABEL_AUTO_ENQUEUE })
+        .onClick(() => {
+          this.showInsertPosSheet = true;
         })
       MenuItem({ content: Constants.MENU_LABEL_UNSUBSCRIBE })
         .contentFontColor($r('app.color.danger_red'))
@@ -1320,18 +1429,22 @@ struct SourcePage {
                         .maxLines(2)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                       Row() {
-                        Text(formatDate(item.pubdate))
-                          .fontSize(Constants.TOKEN_FONT_BODY_S)
-                          .fontColor($r('app.color.text_disabled'))
+                        // 收藏夹/稍后再看行内不展示日期（v0.9-p3 FR-006/FR-024/D9）：加入时间与发布日期语义不同
+                        if (this.sub.type !== Subscription.TYPE_FAV &&
+                          this.sub.type !== Subscription.TYPE_WATCH_LATER) {
+                          Text(formatDate(item.pubdate))
+                            .fontSize(Constants.TOKEN_FONT_BODY_S)
+                            .fontColor($r('app.color.text_disabled'))
+                        }
                         if (this.sub.type === Subscription.TYPE_FAV &&
                           this.sub.folderOwnerMid === this.session.mid && item.ownerName !== '') {
-                          Text(`· ${item.ownerName}`)
+                          // 收藏夹行已不渲染日期，UP 主名不再需要「·」分隔前缀
+                          Text(item.ownerName)
                             .fontSize(Constants.TOKEN_FONT_BODY_S)
                             .fontColor($r('app.color.text_secondary'))
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                             .layoutWeight(1)
-                            .margin({ left: Constants.TOKEN_SPACE_XS })
                         }
                         Blank()
                         if (this.isNew(item)) {

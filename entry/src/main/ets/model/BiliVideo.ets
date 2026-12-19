@@ -13,6 +13,10 @@ export class BiliVideo {
   @Trace ownerFace: string = '';
   @Trace view: number = 0;
   @Trace pubdate: number = 0;
+  // 加入收藏夹时间（v0.9-p3 D2）：收藏夹行专属，0=缺失，判定时回退 pubdate
+  @Trace favTime: number = 0;
+  // 加入稍后再看时间（v0.9-p3 D2）：稍后再看行专属，0=缺失，判定时回退 pubdate
+  @Trace laterTime: number = 0;
   @Trace desc: string = '';
   @Trace page: number = 0;
   @Trace partTitle: string = '';
@@ -49,6 +53,8 @@ export class BiliVideo {
       'ownerFace': this.ownerFace,
       'view': this.view,
       'pubdate': this.pubdate,
+      'favTime': this.favTime,
+      'laterTime': this.laterTime,
       'desc': this.desc,
       'page': this.page,
       'partTitle': this.partTitle,
@@ -102,6 +108,12 @@ export class BiliVideo {
     }
     if (rec['pubdate'] !== undefined) {
       v.pubdate = rec['pubdate'] as number;
+    }
+    if (rec['favTime'] !== undefined) {
+      v.favTime = rec['favTime'] as number;
+    }
+    if (rec['laterTime'] !== undefined) {
+      v.laterTime = rec['laterTime'] as number;
     }
     if (rec['desc'] !== undefined) {
       v.desc = rec['desc'] as string;

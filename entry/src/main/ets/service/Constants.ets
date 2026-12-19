@@ -170,7 +170,7 @@ export class Constants {
   // 浮层滑入+渐显动画时长（ms）：遮罩 OPACITY 过渡同步此值
   static readonly SHEET_SLIDE_MS: number = 300;
   // 列表底部渐隐带高度（px）
-  static readonly SHEET_FADE_HEIGHT: number = 48;
+  static readonly SHEET_FADE_HEIGHT: number = 80;
   // 浮层向上投影（浅色）：radius/offsetY（px）
   static readonly SHEET_SHADOW_RADIUS_LIGHT: number = 16;
   static readonly SHEET_SHADOW_OFFSET_LIGHT: number = -4;
@@ -295,6 +295,15 @@ export class Constants {
   static readonly MENU_LABEL_SORT_BY_TIME: string = '按时间排序';
   // —— 播放顺序面板常驻说明（v0.9-p2 FR-009）：顺序/倒序自动前进会跳过已完播条目 ——
   static readonly MODE_PANEL_SKIP_HINT: string = '已完播剧集会自动跳过';
+  // 每源自动入列菜单与三选一文案（v0.9-p3 FR-008/D4/D7）：选择任一位置即开启，默认关闭
+  static readonly MENU_LABEL_AUTO_ENQUEUE: string = '自动入列';
+  static readonly AUTO_ENQUEUE_OPTION_OFF: string = '关闭';
+  static readonly AUTO_ENQUEUE_OPTION_NEXT: string = '下一项';
+  static readonly AUTO_ENQUEUE_OPTION_END: string = '队列末';
+  // 自动入列选单说明（v0.9-p3）：解释触发时机与位置语义，避免三选项无上下文
+  static readonly AUTO_ENQUEUE_SHEET_HINT: string = '刷新发现新内容时自动加入播放队列';
+  // 稍后再看类型标签（v0.9-p3 D10）：页面类型标签统一引用
+  static readonly SUB_TYPE_WATCH_LATER_LABEL: string = '稍后再看';
   // 下拉刷新自定义提示区文案（v0.7-p2 US6 真机反馈修正，refreshingContent 承载，onStateChange 全状态机切换）
   static readonly REFRESH_HINT_PULL: string = '下拉刷新';
   static readonly REFRESH_HINT_RELEASE: string = '释放刷新';
@@ -412,6 +421,7 @@ export class Constants {
   static readonly TOKEN_SPACE_L: number = 16;
   static readonly TOKEN_SPACE_XL: number = 24;
   static readonly TOKEN_SPACE_6: number = 6;
+  static readonly TOKEN_SPACE_7: number = 7;
   static readonly TOKEN_SPACE_10: number = 10;
   static readonly TOKEN_SPACE_13: number = 13;
   static readonly TOKEN_SPACE_14: number = 14;
