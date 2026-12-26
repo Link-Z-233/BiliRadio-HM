@@ -100,6 +100,8 @@ export class Constants {
 
   // —— 魔法数字 ——
   static readonly HISTORY_MAX: number = 300;
+  // 随机播放序列上限（v0.9-p4 FR-033）：超出时从游标之前裁剪，待播部分不动
+  static readonly SEQUENCE_MAX: number = 300;
   static readonly PROGRESS_SAVE_INTERVAL_MS: number = 5000;
   // 完播阈值（play-history-progress FR-003/FR-004）：进度 ≥ 时长×该比例视为已听完（progress=-1），不暴露为设置
   static readonly PLAY_COMPLETE_RATIO: number = 0.95;

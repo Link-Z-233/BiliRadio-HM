@@ -479,7 +479,7 @@ export class PlayerController {
       this.playIntent = false;
       this.currentItemEnded = true;
       this.statusMsg = '播放结束';
-      AppStore.savePlaylistFile(this.playlist, this.currentIndex, 0, this.currentQualityCode, this.designatedNextQueue);
+      AppStore.savePlaylistFile(this.playlist, this.currentIndex, 0, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
       return true;
     }
     this.showAnomalyToast(Constants.TOAST_ANOMALY_SKIP);
@@ -565,15 +565,20 @@ export class PlayerController {
           autoStartPos = restorePos;
         }
       }
-      // 指定名单恢复（v0.8-p4 US1 FR-002）：items 恢复后按「队列中存在该 key」过滤
-      // （顺序保留，失效 key 静默丢弃），跨重启继续兑现「下一首播放」
-      const restoredDesignated: string[] = [];
-      for (let i = 0; i < snapshot.designatedKeys.length; i++) {
-        if (this.indexOfKey(snapshot.designatedKeys[i]) >= 0) {
-          restoredDesignated.push(snapshot.designatedKeys[i]);
+      // 随机播放序列恢复（v0.9-p4 FR-018）：旧文件无该字段时以当前条目为唯一序列项初始化，
+      // 旧 designated 内容不迁移；队列中已不存在的键静默丢弃
+      const restoredSequence: string[] = [];
+      for (let i = 0; i < snapshot.sequence.length; i++) {
+        const key: string = snapshot.sequence[i];
+        if (this.indexOfKey(key) >= 0 && restoredSequence.indexOf(key) < 0) {
+          restoredSequence.push(key);
         }
       }
-      this.designatedNextQueue = restoredDesignated;
+      this.randomSequence = restoredSequence;
+      this.sequenceCursor = restoredSequence.length === 0 ? -1
+        : (snapshot.sequenceCursor >= 0 && snapshot.sequenceCursor < restoredSequence.length
+          ? snapshot.sequenceCursor : 0);
+      this.syncSequenceToCurrent();
 
       this.attachPlayerCallbacks(this.player);
 
@@ -841,8 +846,8 @@ export class PlayerController {
       this.player.play();
       return;
     }
-    // v0.9-p2 FR-005/D5：顺序/倒序自动前进不再端点停止——回绕到另一端续播并跳过已播完条目，
-    // 仅当队列全部条目完播时停止；手动切歌仍走 next()/prev() 既有回绕（不跳过），语义不变
+    // v0.9-p4 FR-021/D9：顺序/倒序自动前进只做两步——整队全部完播则停，否则取相邻下标
+    // （按方向 ±1、取模回绕），已完播条目照常参与轮转，不再逐条跳过；手动切歌同走 ±1 不受停止条件限制
     if (this.playMode === PlayMode.SEQUENTIAL || this.playMode === PlayMode.REVERSE) {
       if (this.isAllEntriesCompleted()) {
         Logger.log('player', 'sequential all completed stop', `bvid=${this.currentBvid()} mode=${this.playMode}`);
@@ -851,21 +856,13 @@ export class PlayerController {
         this.playIntent = false;
         return;
       }
-      const target: number = this.scanNextUncompletedIndex();
-      if (target < 0) {
-        // 与 isAllEntriesCompleted 同源判定，理论上不可达；兜底走停止收口防死循环
-        Logger.log('player', 'sequential scan no target', `bvid=${this.currentBvid()} mode=${this.playMode}`);
-        this.statusMsg = '播放结束';
-        this.currentItemEnded = true;
-        this.playIntent = false;
-        return;
-      }
-      this.playIndex(target, 0).catch((): void => {});
+      this.next().catch((): void => {});
       return;
     }
-    // v0.8-p1 FR-004：随机模式全完播停止（v0-r3 US7 同款路径）——指定下一首为空且歌单内全部条目
-    // 完播时不再自动连播；手动 next 维持回退（randomIndex 回退重播当前），不自动开启新一轮重抽
-    if (this.playMode === PlayMode.RANDOM && this.designatedNextQueue.length === 0 &&
+    // 随机模式全完播停止（v0.8-p1 FR-004）：游标之后已无待播条目且歌单内全部条目完播时不再自动连播；
+    // 手动 next 仍按随机规则续走，不自动开启新一轮重抽
+    if (this.playMode === PlayMode.RANDOM &&
+      this.sequenceCursor + 1 >= this.randomSequence.length &&
       this.isAllEntriesCompleted()) {
       Logger.log('player', 'random all completed stop', `bvid=${this.currentBvid()}`);
       this.statusMsg = '播放结束';
@@ -874,32 +871,6 @@ export class PlayerController {
       return;
     }
     this.next();
-  }
-
-  // v0.9-p2 D5：自动前进目标扫描——按播放方向（顺序 +1 / 倒序 -1）模队列长度回绕，
-  // 逐位跳过条目级已播完（全部 P progress=-1）条目；整圈无未播完返回 -1（纯计算无副作用）
-  private scanNextUncompletedIndex(): number {
-    const n: number = this.playlist.length;
-    if (n === 0) {
-      return -1;
-    }
-    const step: number = this.playMode === PlayMode.REVERSE ? -1 : 1;
-    let skipped: number = 0;
-    let wrapped: boolean = false;
-    for (let offset: number = 1; offset <= n; offset++) {
-      const raw: number = this.currentIndex + step * offset;
-      if (raw < 0 || raw >= n) {
-        wrapped = true;
-      }
-      const idx: number = ((raw % n) + n) % n;
-      if (!this.isEntryCompleted(this.playlist[idx].bvid)) {
-        Logger.log('player', 'sequential auto-advance',
-          `mode=${this.playMode} from=${this.currentIndex} to=${idx} skipped=${skipped} wrapped=${wrapped}`);
-        return idx;
-      }
-      skipped++;
-    }
-    return -1;
   }
 
   private onPlayerTime(time: number): void {
@@ -1131,16 +1102,15 @@ export class PlayerController {
     if (this.playlist.length === 0) {
       this.playlist = requestItems.slice(0);
       this.playlistVersion++;
-      this.shuffleHistory = [];
-      this.forwardHistory = [];
+      this.randomSequence = [];
+      this.sequenceCursor = -1;
       this.sessionPlayedSet.clear();
-      this.designatedNextQueue = [];
       this.currentIndex = -1;
       this.isPrepared = false;
       this.setPlaying(false);
       this.currentTime = 0;
       this.duration = 0;
-      AppStore.savePlaylistFile(this.playlist, startIndex, 0, this.currentQualityCode, this.designatedNextQueue);
+      AppStore.savePlaylistFile(this.playlist, startIndex, 0, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
       if (requestItems.length > 0) {
         this.lastEnqueueHasNew = true;
         Logger.log('player', 'enqueue started',
@@ -1172,7 +1142,7 @@ export class PlayerController {
     this.lastEnqueueHasNew = newCount > 0;
     this.lastEnqueueHasRepositioned = existCount > 0;
     this.playlistVersion++;
-    AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.designatedNextQueue);
+    AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
     Logger.log('player', 'enqueue place',
       `new=${newCount} exist=${existCount} toEnd=${insertAfterCurrent ? 0 : 1} mode=${this.playMode} placed=${placed}`);
     this.emitUi();
@@ -1261,31 +1231,32 @@ export class PlayerController {
     // 每源插入位置（D12）：读订阅字段，非全局键
     const insertMode: number = record.autoEnqueueInsert;
     if (this.playlist.length === 0) {
-      // 队列空（D5）：纯生成队列不起播，镜像 loadPlaylistAndPlay 空歌单复位面（随机/前进历史、
-      // 指定队列、会话已播、进度全清）；lastIndex 传 -1：空队列无当前条目，
+      // 队列空（D5）：纯生成队列不起播，镜像 loadPlaylistAndPlay 空歌单复位面（随机序列、
+      // 会话已播、进度全清）；lastIndex 传 -1：空队列无当前条目，
       // 防 AppStore 恢复优先读 KEY_LAST_INDEX 指到新队列外
       this.playlist = toEnqueue.slice(0);
       this.playlistVersion++;
-      this.shuffleHistory = [];
-      this.forwardHistory = [];
+      this.randomSequence = [];
+      this.sequenceCursor = -1;
       this.sessionPlayedSet.clear();
-      this.designatedNextQueue = [];
       this.currentIndex = -1;
       this.isPrepared = false;
       this.setPlaying(false);
       this.currentTime = 0;
       this.duration = 0;
-      AppStore.savePlaylistFile(this.playlist, -1, 0, this.currentQualityCode, this.designatedNextQueue);
+      AppStore.savePlaylistFile(this.playlist, -1, 0, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
     } else {
-      // 队列非空：mode 0 纯追加队尾；mode 1 当前播放之后（复用 insertAfterCurrent 游程定位与
-      // designatedNextQueue 前插登记语义）；currentIndex 与播放状态零改动
+      // 队列非空：mode 0 纯追加队尾；mode 1 按播放方向放到当前条目游程之前（逆序）/之后（其余），
+      // 与入队重排同一「游程为锚 + 模式判定」；currentIndex 与播放状态零改动
       let insertAt: number = this.playlist.length;
       let afterCurrent: boolean = false;
       if (insertMode === 1 && this.currentIndex >= 0) {
         const groups: number[][] = this.getQueueEntryGroups();
         for (let g = 0; g < groups.length; g++) {
           if (groups[g].indexOf(this.currentIndex) >= 0) {
-            insertAt = groups[g][groups[g].length - 1] + 1;
+            insertAt = this.playMode === PlayMode.REVERSE
+              ? Math.max(0, groups[g][0])
+              : groups[g][groups[g].length - 1] + 1;
             afterCurrent = true;
             break;
           }
@@ -1293,14 +1264,13 @@ export class PlayerController {
       }
       this.playlist = this.playlist.slice(0, insertAt).concat(toEnqueue, this.playlist.slice(insertAt));
       this.playlistVersion++;
-      if (afterCurrent) {
-        const designatedKeys: string[] = [];
+      if (afterCurrent && this.playMode === PlayMode.RANDOM) {
+        // 指定下一首登记（v0.9-p4 FR-030）：按批次顺序写入随机序列游标之后
         for (let i = 0; i < toEnqueue.length; i++) {
-          designatedKeys.push(BiliVideo.itemKeyOf(toEnqueue[i].bvid, toEnqueue[i].page));
+          this.insertSequenceAfterCursor(BiliVideo.itemKeyOf(toEnqueue[i].bvid, toEnqueue[i].page));
         }
-        this.designatedNextQueue = designatedKeys.concat(this.designatedNextQueue);
       }
-      AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.designatedNextQueue);
+      AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
     }
     Logger.log('player', 'autoEnqueue enqueue',
       `count=${toEnqueue.length} fresh=${fresh.length} dup=${dupCount} played=${playedCount}` +
@@ -1394,20 +1364,12 @@ export class PlayerController {
       // 切分P 即时补报（v0.5-p1-1 US1）：旧条目最终位置上报云端（此刻 cid/进度仍属旧条目）
       this.reportHeartbeatIfAdvanced(Constants.HEARTBEAT_MIN_GAP_SEC);
     }
-    if (!fromNav) {
-      const currentBvid: string = this.currentIndex >= 0 && this.currentIndex < this.playlist.length
-        ? this.playlist[this.currentIndex].bvid : '';
-      if (currentBvid !== this.playlist[index].bvid) {
-        this.forwardHistory = [];
-      }
-      // 回溯栈入栈统一收口：任何非导航切换（列表点播/历史点播/next 切歌）离开当前
-      // 条目即入栈，随机 prev 才能回到切换前条目；fromNav（prev 回溯/next 重做）与
-      // 准备中不起播的条目不入栈（从未出声，无回溯价值）
-      if (!this.isPreparing) {
-        this.pushShuffleHistory();
-      }
-    }
     this.currentIndex = index;
+    if (!fromNav) {
+      // 手动点播/跳播（v0.9-p4 FR-031）：序列按实际播放顺序记录条目、游标同步到新条目，
+      // 之后随机模式的上一首/下一首从它往后走
+      this.syncSequenceToCurrent();
+    }
     let item: BiliVideo = this.playlist[index];
     // v0-r4 US2：切剧入口初始化——重置秒级节流计数并取消挂起的 seekBy 防抖，
     // 杜绝上一集残留的广播状态导致新剧集进度条冻结
@@ -1534,7 +1496,7 @@ export class PlayerController {
       }
       this.mediaSession.updateTrack(BiliVideo.itemKeyOf(item.bvid, item.page), item.title,
         item.duration > 0 ? item.duration * 1000 : 0, item.cover, item.ownerName);
-      AppStore.savePlaylistFile(this.playlist, this.currentIndex, 0, this.currentQualityCode, this.designatedNextQueue);
+      AppStore.savePlaylistFile(this.playlist, this.currentIndex, 0, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
     } catch (err) {
       if (token !== this.loadToken) {
         return;
@@ -1547,18 +1509,17 @@ export class PlayerController {
       const nextIndex: number = this.currentIndex + 1;
       const deterministic: boolean = info.kind === PlayErrorKind.INVALID || info.kind === PlayErrorKind.VIP ||
         info.kind === PlayErrorKind.UPOWER || info.kind === PlayErrorKind.PAID;
-      // 确定性失败即出队指定下一首（与成功路径 markSessionPlayed 的消费对偶）：
-      // 失效/受限条目留在 FIFO 会被随机模式 randomIndex 再次弹出重放（实测 -404 条目隔数小时被重弹）
+      // 确定性失败即出序列（v0.9-p4 FR-017 同源动机）：失效/受限条目的键留在序列会被后续
+      // 游标推进再次取到并跳过（实测 -404 条目隔数小时被重弹）
       if (deterministic) {
         const failKey: string = BiliVideo.itemKeyOf(item.bvid, item.page);
-        const dropIdx: number = this.designatedNextQueue.indexOf(failKey);
-        if (dropIdx >= 0) {
-          this.designatedNextQueue.splice(dropIdx, 1);
-          Logger.log('player', 'designated next drop on fail', `key=${failKey}`);
+        if (this.randomSequence.indexOf(failKey) >= 0) {
+          this.removeSequenceKey(failKey);
+          Logger.log('player', 'sequence drop on fail', `key=${failKey}`);
         }
       }
       // 失败条目即时持久化为当前条目（v0.7-p3 FR-014）：进度归 0，跳过成功后由成功路径覆盖写
-      AppStore.savePlaylistFile(this.playlist, this.currentIndex, 0, this.currentQualityCode, this.designatedNextQueue);
+      AppStore.savePlaylistFile(this.playlist, this.currentIndex, 0, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
       if (deterministic) {
         // 跳过方向跟随播放方向：REVERSE 倒序取 -1，其余 +1；恒 +1 会让倒序模式在失效条目前后死循环
         const skipIndex: number = this.playMode === PlayMode.REVERSE ? this.currentIndex - 1 : nextIndex;
@@ -1596,29 +1557,10 @@ export class PlayerController {
     }
   }
 
-  // 随机条目级抽取（queue-multi-p-item plan D8 + v0.8-p1 分层排除）：优先级 = 组内连播
-  // （当前为分P 且扁平下一条同 bvid 分P → currentIndex+1）> 指定下一首（FIFO 弹出校验跳播）
-  // > 排除式条目级随机（候选 = 条目组 − 会话已播 bvid − 完播 bvid − 当前组，等概率，
-  // 抽中取其最小页下标起播）> 回退当前条目（重播/续播语义随 playIndex）；
-  // prev() 随机回溯与轨迹键不动
+  // 随机条目级抽取（queue-multi-p-item plan D8 + v0.8-p1 分层排除）：候选 = 条目组 − 会话已播 bvid
+  // − 完播 bvid − 当前组，等概率抽中取其最小页下标起播；候选耗尽且有未完播条目时清会话已播重抽；
+  // 全无候选回退当前条目。仅负责「抽哪一条」，序列与游标由 next() 维护（v0.9-p4 D7）
   private randomIndex(): number {
-    if (this.currentIndex >= 0 && this.currentIndex + 1 < this.playlist.length) {
-      const cur: BiliVideo = this.playlist[this.currentIndex];
-      const nextItem: BiliVideo = this.playlist[this.currentIndex + 1];
-      if (cur.page >= 1 && nextItem.bvid === cur.bvid && nextItem.page >= 1) {
-        return this.currentIndex + 1;
-      }
-    }
-    // 指定下一首消费（v0.8-p1 FR-006）：组内连播之后、随机抽取之前，弹出队首复合键，
-    // 在歌单则跳播该下标（多P 插入条目由组内连播自然接力后续分P），不在（已移除）则丢弃续弹
-    while (this.designatedNextQueue.length > 0) {
-      const key: string = this.designatedNextQueue.shift() ?? '';
-      const idx: number = this.indexOfKey(key);
-      if (idx >= 0) {
-        Logger.log('player', 'designated next play', `key=${key} index=${idx}`);
-        return idx;
-      }
-    }
     const groups: number[][] = this.getQueueEntryGroups();
     let candidates: number[][] = this.filterRandomCandidates(groups);
     if (candidates.length === 0 && this.hasUncompletedEntry(groups)) {
@@ -1668,12 +1610,176 @@ export class PlayerController {
     return false;
   }
 
-  private shuffleHistory: string[] = [];
-  private forwardHistory: string[] = [];
-  // —— 随机分层排除（v0.8-p1）：会话已播集（bvid 条目级，'playing' 出声写入，不持久化）与
-  // 指定下一首队列（复合键 FIFO，源页 insertAfterCurrent 插入登记；随 playlist.json 持久化，v0.8-p4）——
+  // —— 随机序列（v0.9-p4 D7）：单条复合键序列 + 游标，替代「前进记录 + 指定下一首」两套结构；
+  // 上一首/下一首/指定下一首/手动点播都只在同一条序列上移动，随 playlist.json 持久化 ——
+  // 会话已播集（bvid 条目级，'playing' 出声写入，不持久化）仍作随机抽取的排除依据
   private sessionPlayedSet: Set<string> = new Set<string>();
-  private designatedNextQueue: string[] = [];
+  private randomSequence: string[] = [];
+  private sequenceCursor: number = -1;
+
+  private currentKeyOf(): string {
+    return this.currentIndex >= 0 && this.currentIndex < this.playlist.length
+      ? BiliVideo.itemKeyOf(this.playlist[this.currentIndex].bvid, this.playlist[this.currentIndex].page) : '';
+  }
+
+  // 手动点播同步游标（v0.9-p4 FR-031）：条目已在序列则游标移到它，不在则插到游标之后
+  private syncSequenceToCurrent(): void {
+    const key: string = this.currentKeyOf();
+    if (key === '') {
+      return;
+    }
+    const at: number = this.randomSequence.indexOf(key);
+    if (at >= 0) {
+      this.sequenceCursor = at;
+      return;
+    }
+    this.insertSequenceAfterCursor(key);
+  }
+
+  // 序列插入（v0.9-p4 FR-030）：key 置于游标之后（游标随之移到它）；同键先去旧位，保证一条序列只出现一次
+  private insertSequenceAfterCursor(key: string): void {
+    if (key === '') {
+      return;
+    }
+    const anchor: number = this.randomSequence.indexOf(this.currentKeyOf());
+    if (anchor >= 0) {
+      this.sequenceCursor = anchor;
+    }
+    this.removeSequenceKey(key);
+    if (this.randomSequence.length === 0) {
+      this.randomSequence = [key];
+      this.sequenceCursor = 0;
+      return;
+    }
+    const at: number = Math.min(this.sequenceCursor + 1, this.randomSequence.length);
+    this.randomSequence.splice(at, 0, key);
+    this.sequenceCursor = at;
+    this.trimSequence();
+  }
+
+  // 随机抽取追加（v0.9-p4 FR-028）：去重后追加到序列尾，游标移到该条
+  private appendSequence(key: string): void {
+    if (key === '') {
+      return;
+    }
+    this.removeSequenceKey(key);
+    this.randomSequence.push(key);
+    this.sequenceCursor = this.randomSequence.length - 1;
+    this.trimSequence();
+  }
+
+  // 序列剔除（v0.9-p4 FR-017/FR-032）：删除条目或确定性取流失败时移除其键；
+  // 命中位在游标之前（含游标本身）则游标前移一位，保持其后的待播部分不动
+  private removeSequenceKey(key: string): void {
+    if (key === '') {
+      return;
+    }
+    for (let i = this.randomSequence.length - 1; i >= 0; i--) {
+      if (this.randomSequence[i] !== key) {
+        continue;
+      }
+      this.randomSequence.splice(i, 1);
+      if (i <= this.sequenceCursor) {
+        this.sequenceCursor--;
+      }
+    }
+    if (this.sequenceCursor < -1) {
+      this.sequenceCursor = -1;
+    }
+  }
+
+  // 序列上限裁剪（v0.9-p4 FR-033）：只裁游标之前的最旧条目，待播部分不动
+  private trimSequence(): void {
+    while (this.randomSequence.length > Constants.SEQUENCE_MAX && this.sequenceCursor > 0) {
+      this.randomSequence.shift();
+      this.sequenceCursor--;
+    }
+  }
+
+  // 游标后移取目标（v0.9-p4 FR-028）：跳过已不在队列与等于当前条目的键；游标只在命中时提交，
+  // 否则留在原位供调用方追加抽取
+  private sequenceNextIndex(): number {
+    const curKey: string = this.currentKeyOf();
+    for (let i = this.sequenceCursor + 1; i < this.randomSequence.length; i++) {
+      const key: string = this.randomSequence[i];
+      const idx: number = this.indexOfKey(key);
+      if (idx >= 0 && key !== curKey) {
+        this.sequenceCursor = i;
+        return idx;
+      }
+    }
+    return -1;
+  }
+
+  // 游标前移取目标（v0.9-p4 FR-029）：游标已在首条（或无有效前置）返回 -1，游标不动
+  private sequencePrevIndex(): number {
+    const curKey: string = this.currentKeyOf();
+    for (let i = this.sequenceCursor - 1; i >= 0; i--) {
+      const key: string = this.randomSequence[i];
+      const idx: number = this.indexOfKey(key);
+      if (idx >= 0 && key !== curKey) {
+        this.sequenceCursor = i;
+        return idx;
+      }
+    }
+    return -1;
+  }
+
+  // 组内下一条分P（v0.9-p4 D8：组内前进顺序不变）：当前为分P 且扁平下一条同 bvid 分P 时取之
+  private inGroupNextIndex(): number {
+    if (this.currentIndex < 0 || this.currentIndex + 1 >= this.playlist.length) {
+      return -1;
+    }
+    const cur: BiliVideo = this.playlist[this.currentIndex];
+    const nextItem: BiliVideo = this.playlist[this.currentIndex + 1];
+    return cur.page >= 1 && nextItem.bvid === cur.bvid && nextItem.page >= 1
+      ? this.currentIndex + 1 : -1;
+  }
+
+  // 删除接续目标解析（v0.9-p4 FR-013）：anchor 为被删游程在删除后数组中的起点——
+  // 正序取 anchor（滑入原位的后继）、逆序取 anchor 前一位，越界取模回绕；纯计算无副作用
+  private neighborAfterRemoval(anchor: number, length: number): number {
+    if (length <= 0) {
+      return -1;
+    }
+    const raw: number = this.playMode === PlayMode.REVERSE ? anchor - 1 : anchor;
+    return ((raw % length) + length) % length;
+  }
+
+  // 组头入口页（v0.9-p4 FR-014）：接续目标为多 P 时与点组头同规则——有历史取该分P，
+  // 否则正序取最小页、逆序取最大页；单条目原样返回
+  private entryPageIndex(index: number): number {
+    const groups: number[][] = this.getQueueEntryGroups();
+    for (let g = 0; g < groups.length; g++) {
+      const run: number[] = groups[g];
+      if (run.indexOf(index) < 0) {
+        continue;
+      }
+      if (run.length <= 1) {
+        return index;
+      }
+      const bvid: string = this.playlist[run[0]].bvid;
+      const latest: PlayHistoryItem | null = this.latestHistoryOf(bvid);
+      if (latest !== null) {
+        const latestKey: string = BiliVideo.itemKeyOf(bvid, latest.page);
+        for (let i = 0; i < run.length; i++) {
+          if (BiliVideo.itemKeyOf(this.playlist[run[i]].bvid, this.playlist[run[i]].page) === latestKey) {
+            return run[i];
+          }
+        }
+      }
+      let picked: number = run[0];
+      for (let i = 1; i < run.length; i++) {
+        const page: number = this.playlist[run[i]].page;
+        const pickedPage: number = this.playlist[picked].page;
+        if (this.playMode === PlayMode.REVERSE ? page > pickedPage : page < pickedPage) {
+          picked = run[i];
+        }
+      }
+      return picked;
+    }
+    return index;
+  }
 
   // 复合键检索（fix-multi-part D6：键经 BiliVideo.itemKeyOf 合成，占位 page 0≡1 归一化比较；禁各处手拼）
   private indexOfKey(key: string): number {
@@ -1689,77 +1795,36 @@ export class PlayerController {
     return this.indexOfKey(BiliVideo.itemKeyOf(bvid, page));
   }
 
-  private pushShuffleHistory(): void {
-    if (this.currentIndex >= 0 && this.currentIndex < this.playlist.length) {
-      const item: BiliVideo = this.playlist[this.currentIndex];
-      if (item.bvid !== '') {
-        this.shuffleHistory.push(BiliVideo.itemKeyOf(item.bvid, item.page));
-        if (this.shuffleHistory.length > Constants.HISTORY_MAX) {
-          this.shuffleHistory.shift();
-        }
-      }
-    }
-  }
-
-  private pushForwardHistory(): void {
-    if (this.currentIndex >= 0 && this.currentIndex < this.playlist.length) {
-      const item: BiliVideo = this.playlist[this.currentIndex];
-      if (item.bvid !== '') {
-        this.forwardHistory.push(BiliVideo.itemKeyOf(item.bvid, item.page));
-        if (this.forwardHistory.length > Constants.HISTORY_MAX) {
-          this.forwardHistory.shift();
-        }
-      }
-    }
-  }
-
-  private takeShufflePrevIndex(): number {
-    const currentKey: string = this.currentIndex >= 0 && this.currentIndex < this.playlist.length
-      ? BiliVideo.itemKeyOf(this.playlist[this.currentIndex].bvid, this.playlist[this.currentIndex].page)
-      : '';
-    while (this.shuffleHistory.length > 0) {
-      const key: string = this.shuffleHistory.pop() ?? '';
-      if (key === '' || key === currentKey) {
-        continue;
-      }
-      const idx: number = this.indexOfKey(key);
-      if (idx >= 0) {
-        return idx;
-      }
-    }
-    return -1;
-  }
-
-  private takeForwardIndex(): number {
-    while (this.forwardHistory.length > 0) {
-      const key: string = this.forwardHistory.pop() ?? '';
-      if (key === '') {
-        continue;
-      }
-      const idx: number = this.indexOfKey(key);
-      if (idx >= 0) {
-        return idx;
-      }
-    }
-    return -1;
-  }
-
   async next(): Promise<void> {
     if (this.playlist.length === 0) {
       return;
     }
-    if (this.playMode === PlayMode.RANDOM && !this.isPreparing) {
-      const redo: number = this.takeForwardIndex();
-      if (redo >= 0) {
-        this.pushShuffleHistory();
-        await this.playIndex(redo, 0, true);
-        return;
+    if (this.playMode === PlayMode.RANDOM) {
+      if (!this.isPreparing) {
+        // 组内连播优先（组内前进顺序不变）：同 bvid 下一个分P 紧接当前条目写入序列并起播，
+        // 其后待播条目顺延（不丢指定下一首）
+        const inGroup: number = this.inGroupNextIndex();
+        if (inGroup >= 0) {
+          const item: BiliVideo = this.playlist[inGroup];
+          this.insertSequenceAfterCursor(BiliVideo.itemKeyOf(item.bvid, item.page));
+          await this.playIndex(inGroup, 0, true);
+          return;
+        }
+        // 游标后移取序列下一条；游标已在序列末才随机抽取并追加（FR-028）
+        const seqIndex: number = this.sequenceNextIndex();
+        if (seqIndex >= 0) {
+          await this.playIndex(seqIndex, 0, true);
+          return;
+        }
       }
+      const drawn: number = this.randomIndex();
+      const drawnItem: BiliVideo = this.playlist[drawn];
+      this.appendSequence(BiliVideo.itemKeyOf(drawnItem.bvid, drawnItem.page));
+      await this.playIndex(drawn, 0, true);
+      return;
     }
     let target: number = 0;
-    if (this.playMode === PlayMode.RANDOM) {
-      target = this.randomIndex();
-    } else if (this.playMode === PlayMode.REVERSE) {
+    if (this.playMode === PlayMode.REVERSE) {
       target = (this.currentIndex - 1 + this.playlist.length) % this.playlist.length;
     } else {
       target = (this.currentIndex + 1) % this.playlist.length;
@@ -1776,13 +1841,12 @@ export class PlayerController {
       return;
     }
     if (this.playMode === PlayMode.RANDOM && !this.isPreparing) {
-      const target: number = this.takeShufflePrevIndex();
-      this.pushForwardHistory();
-      if (target >= 0) {
-        await this.playIndex(target, 0, true, true);
-      } else {
-        await this.playIndex((this.currentIndex - 1 + this.playlist.length) % this.playlist.length, 0, true, true);
+      // 游标前移一条；已在序列首条则无动作，不重新随机抽取（FR-029）
+      const target: number = this.sequencePrevIndex();
+      if (target < 0) {
+        return;
       }
+      await this.playIndex(target, 0, true, true);
       return;
     }
     let target: number = 0;
@@ -2260,7 +2324,7 @@ export class PlayerController {
     if (this.currentIndex >= 0) {
       this.currentIndex += 1;
     }
-    AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.designatedNextQueue);
+    AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
     this.statusMsg = `已添加「${video.title}」`;
     this.emitUi();
     await this.playIndex(insertIdx, 0);
@@ -2325,7 +2389,7 @@ export class PlayerController {
       }
     }
     this.playlistVersion++;
-    AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.designatedNextQueue);
+    AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
   }
 
   async unfavoriteCurrent(): Promise<void> {
@@ -2354,9 +2418,13 @@ export class PlayerController {
     try {
       await BiliService.unfavorite(item.aid, item.folderIds);
       const folderCount: number = item.folderIds.length;
+      const removedKey: string = BiliVideo.itemKeyOf(item.bvid, item.page);
     this.playlist.splice(this.currentIndex, 1);
     this.playlistVersion++;
+    this.removeSequenceKey(removedKey);
     if (this.playlist.length === 0) {
+      this.randomSequence = [];
+      this.sequenceCursor = -1;
       this.currentIndex = -1;
       this.isPrepared = false;
       this.setPlaying(false);
@@ -2366,26 +2434,19 @@ export class PlayerController {
       this.loadToken++;
       await this.player.resetPlayer();
       this.statusMsg = '已取消收藏，歌单已空';
-        AppStore.savePlaylistFile(this.playlist, -1, 0, 0, this.designatedNextQueue);
+        AppStore.savePlaylistFile(this.playlist, -1, 0, 0, this.randomSequence, this.sequenceCursor);
       } else {
-        let targetIndex: number = this.currentIndex;
-        let restoreForward: boolean = false;
-        if (this.playMode === PlayMode.RANDOM) {
-          const restore: number = this.takeForwardIndex();
-          if (restore >= 0) {
-            targetIndex = restore;
-            restoreForward = true;
-          }
-        }
-        if (targetIndex < 0 || targetIndex >= this.playlist.length) {
-          targetIndex = 0;
-        }
+        // 接续与队列删除同一取邻居规则（v0.9-p4 FR-019）：锚点=被删条目原位，正序取锚点、逆序取锚点前一位；
+        // 目标为多P 时按组头入口页规则落位
+        this.isPrepared = false;
+        this.setPlaying(false);
+        const targetIndex: number = this.entryPageIndex(this.neighborAfterRemoval(this.currentIndex, this.playlist.length));
         hilog.info(Constants.LOG_DOMAIN, Constants.LOG_TAG,
-          'unfavorite target=%{public}s strategy=%{public}s',
-          this.playlist[targetIndex].bvid, restoreForward ? 'forward' : 'successor');
+          'unfavorite target=%{public}s mode=%{public}d',
+          this.playlist[targetIndex].bvid, this.playMode);
         this.statusMsg = `已从 ${folderCount} 个收藏夹移除`;
-        AppStore.savePlaylistFile(this.playlist, targetIndex, 0, this.currentQualityCode, this.designatedNextQueue);
-        await this.playIndex(targetIndex, 0, restoreForward);
+        AppStore.savePlaylistFile(this.playlist, targetIndex, 0, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
+        await this.playIndex(targetIndex, 0);
       }
       this.emitUi();
     } catch (err) {
@@ -2505,23 +2566,13 @@ export class PlayerController {
     this.savePlayHistoryFileAsync();
   }
 
-  // 会话已播标记 + 指定下一首消费（v0.8-p1 FR-002/FR-007）：AVPlayer 'playing' 出声点唯一钩子，
-  // 覆盖全部起播来源；当前条目 bvid 入会话已播集（条目级），当前复合键命中 FIFO 视为消费剔除
-  // （手动点播 FIFO 条目不再重复兑现）；幂等
+  // 会话已播标记（v0.8-p1 FR-002）：AVPlayer 'playing' 出声点唯一钩子，覆盖全部起播来源；
+  // 当前条目 bvid 入会话已播集（条目级），作随机抽取的一轮内排除依据；幂等
   private markSessionPlayed(item: BiliVideo): void {
     if (item.bvid === '') {
       return;
     }
     this.sessionPlayedSet.add(item.bvid);
-    const key: string = BiliVideo.itemKeyOf(item.bvid, item.page);
-    const qi: number = this.designatedNextQueue.indexOf(key);
-    if (qi >= 0) {
-      this.designatedNextQueue.splice(qi, 1);
-      Logger.log('player', 'designated next consumed on play', `key=${key}`);
-      // 消费即落盘（v0.8-p4 US1 FR-004）：播放消费路径无既有保存点，补写防重启复活已消费条目
-      AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode,
-        this.designatedNextQueue);
-    }
   }
 
   // 播放历史 upsert（plan R3，play-history-progress 最关键修正；复合键分P 粒度）：
@@ -2673,8 +2724,7 @@ export class PlayerController {
   // 批量移动（v0.7-p1 US1 / v0.9-p2 US5）：选中扁平下标委托「定位放置」——toEnd 移到队尾，
   // 否则按播放方向放到当前游程之前（逆序）/之后（其余）；越界下标自然丢弃（与 entries 失步防御），
   // 当前游程内下标由定位放置排除（不能移动自身）；currentIndex 以当前条目复合键在重组后线性重定位
-  // （非下标换算）；不动播放器不打断播放；随机模式的 shuffleHistory/forwardHistory 为复合键存储，
-  // 键不随重组失效，零处理；designatedNextQueue 在定位放置内同步，随机模式下移动同样兑现为下一首
+  // （非下标换算）；不动播放器不打断播放；随机序列为复合键存储，键不随重组失效，零处理
   moveFlatItems(indices: Set<number>, toEnd: boolean): number {
     if (indices.size === 0 || this.playlist.length === 0) {
       return 0;
@@ -2690,7 +2740,7 @@ export class PlayerController {
       return 0;
     }
     this.playlistVersion++;
-    AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.designatedNextQueue);
+    AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
     Logger.log('player', 'move flat items', `count=${placed} toEnd=${toEnd ? 1 : 0} mode=${this.playMode}`);
     this.emitUi();
     return placed;
@@ -2698,7 +2748,7 @@ export class PlayerController {
 
   // 定位放置（v0.9-p2 US5，入队/重排共用）：把 items 按要求放到当前条目之前/之后（方向感知）
   // 或队尾；已在队列的条目先从原位置摘除再重插（重入列可调序）；与当前播放游程重叠者排除
-  // （不能移动自身）。仅重排 + currentIndex 校正 + designatedNextQueue 同步，不落盘不广播；
+  // （不能移动自身）。仅重排 + currentIndex 校正 + 随机序列登记，不落盘不广播；
   // 返回实际放置条数（被排除的当前游程条目与重复键不计）。
   private placeItemsRelative(items: BiliVideo[], toEnd: boolean): number {
     if (items.length === 0 || this.playlist.length === 0) {
@@ -2773,18 +2823,12 @@ export class PlayerController {
         }
       }
     }
-    // designatedNextQueue 同步（随机模式消费）：移出旧指定键；非队尾且相对当前放置时按放置顺序前插
-    const placedKeys: string[] = [];
-    for (let i = 0; i < toPlace.length; i++) {
-      placedKeys.push(BiliVideo.itemKeyOf(toPlace[i].bvid, toPlace[i].page));
-    }
-    for (let i = this.designatedNextQueue.length - 1; i >= 0; i--) {
-      if (placedKeys.indexOf(this.designatedNextQueue[i]) >= 0) {
-        this.designatedNextQueue.splice(i, 1);
+    // 指定下一首登记（v0.9-p4 FR-030）：相对当前放置时按放置顺序写入随机序列游标之后
+    // （队尾放置与其它播放模式的位置重排不产生序列语义，序列只在随机模式下被消费）
+    if (!toEnd && curKey !== '' && runStart >= 0 && this.playMode === PlayMode.RANDOM) {
+      for (let i = 0; i < toPlace.length; i++) {
+        this.insertSequenceAfterCursor(BiliVideo.itemKeyOf(toPlace[i].bvid, toPlace[i].page));
       }
-    }
-    if (!toEnd && curKey !== '' && runStart >= 0) {
-      this.designatedNextQueue = placedKeys.concat(this.designatedNextQueue);
     }
     return toPlace.length;
   }
@@ -2825,34 +2869,63 @@ export class PlayerController {
         }
       }
     }
-    const currentKey: string = this.currentIndex >= 0 && this.currentIndex < this.playlist.length
-      ? BiliVideo.itemKeyOf(this.playlist[this.currentIndex].bvid, this.playlist[this.currentIndex].page)
-      : '';
-    const removingCurrent: boolean = this.currentIndex >= 0 &&
-      this.playlist.length > 0 &&
-      keys.indexOf(currentKey) >= 0;
-    let removedBeforeCurrent: number = 0;
-    for (let i = 0; i < this.currentIndex && i < this.playlist.length; i++) {
-      if (keys.indexOf(BiliVideo.itemKeyOf(this.playlist[i].bvid, this.playlist[i].page)) >= 0) {
-        removedBeforeCurrent++;
+    // 条目粒度判定（v0.9-p4 FR-011/FR-016）：命中当前播放页即删当前条目并整组移除；
+    // 仅命中同组其它分P（组外复合键删除路径）按分P 粒度删、不切歌
+    const currentKey: string = this.currentKeyOf();
+    const run: number[] = this.currentEntryRun();
+    const removingCurrent: boolean = run.length > 0 && keys.indexOf(currentKey) >= 0;
+    const runStart: number = run.length > 0 ? run[0] : -1;
+    const groupKeys: string[] = [];
+    if (removingCurrent) {
+      for (let i = 0; i < run.length; i++) {
+        groupKeys.push(BiliVideo.itemKeyOf(this.playlist[run[i]].bvid, this.playlist[run[i]].page));
       }
     }
-    const kept: BiliVideo[] = this.playlist.filter((v: BiliVideo): boolean =>
-      keys.indexOf(BiliVideo.itemKeyOf(v.bvid, v.page)) < 0);
-    const removedCount: number = this.playlist.length - kept.length;
+    const outsideKeys: string[] = [];
+    for (let k = 0; k < keys.length; k++) {
+      if (groupKeys.indexOf(keys[k]) < 0) {
+        outsideKeys.push(keys[k]);
+      }
+    }
+    // 第一步（FR-012）：先移除当前组之外的选中项，记录当前组在新数组中的锚点与游标修正量
+    const work: BiliVideo[] = [];
+    let removedBeforeRun: number = 0;
+    let removedBeforeCurrent: number = 0;
+    for (let i = 0; i < this.playlist.length; i++) {
+      const key: string = BiliVideo.itemKeyOf(this.playlist[i].bvid, this.playlist[i].page);
+      if (outsideKeys.indexOf(key) >= 0) {
+        if (i < runStart) {
+          removedBeforeRun++;
+        }
+        if (i < this.currentIndex) {
+          removedBeforeCurrent++;
+        }
+        continue;
+      }
+      work.push(this.playlist[i]);
+    }
+    // 第二步（FR-013）：整组移除当前条目，锚点取整组在新数组中的起点（不取当前页下标）
+    const anchor: number = removingCurrent ? runStart - removedBeforeRun : -1;
+    let removedCount: number = this.playlist.length - work.length;
+    if (removingCurrent) {
+      work.splice(anchor, run.length);
+      removedCount += run.length;
+    }
     if (removedCount === 0) {
       return;
     }
-    this.playlist = kept;
+    this.playlist = work;
     this.playlistVersion++;
-    // 指定下一首剔除（v0.8-p1 FR-007）：被移复合键同步出队；
-    // 其余移除路径（unfavorite 直删等）由消费时 indexOfKey 校验兜底
-    for (let i = this.designatedNextQueue.length - 1; i >= 0; i--) {
-      if (keys.indexOf(this.designatedNextQueue[i]) >= 0) {
-        this.designatedNextQueue.splice(i, 1);
-      }
+    // 随机序列同步（FR-032）：被删键出序列并修正游标
+    for (let k = 0; k < outsideKeys.length; k++) {
+      this.removeSequenceKey(outsideKeys[k]);
+    }
+    for (let k = 0; k < groupKeys.length; k++) {
+      this.removeSequenceKey(groupKeys[k]);
     }
     if (this.playlist.length === 0) {
+      this.randomSequence = [];
+      this.sequenceCursor = -1;
       this.currentIndex = -1;
       this.isPrepared = false;
       this.setPlaying(false);
@@ -2862,26 +2935,39 @@ export class PlayerController {
       this.loadToken++;
       await this.player.resetPlayer();
       this.statusMsg = `已从歌单移除 ${removedCount} 首，歌单已空`;
-      AppStore.savePlaylistFile(this.playlist, -1, 0, 0, this.designatedNextQueue);
+      AppStore.savePlaylistFile(this.playlist, -1, 0, 0, this.randomSequence, this.sequenceCursor);
     } else if (removingCurrent) {
       this.isPrepared = false;
       this.setPlaying(false);
-      let target: number = this.currentIndex - removedBeforeCurrent;
-      if (target >= this.playlist.length) {
-        target = 0;
-      }
+      // 接续目标（FR-013/FR-014）：方向取邻居后按组头规则落到分P 入口页
+      const target: number = this.entryPageIndex(this.neighborAfterRemoval(anchor, this.playlist.length));
       this.statusMsg = `已从歌单移除 ${removedCount} 首`;
-      AppStore.savePlaylistFile(this.playlist, target, 0, this.currentQualityCode, this.designatedNextQueue);
+      AppStore.savePlaylistFile(this.playlist, target, 0, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
       await this.playIndex(target, 0);
     } else {
+      // 未命中当前播放页（FR-016）：只修正下标，不切歌不打断播放；剩余分P 仍按组处理
       this.currentIndex -= removedBeforeCurrent;
       this.statusMsg = `已从歌单移除 ${removedCount} 首`;
-      AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.designatedNextQueue);
+      AppStore.savePlaylistFile(this.playlist, this.currentIndex, this.currentTime, this.currentQualityCode, this.randomSequence, this.sequenceCursor);
     }
     this.emitUi();
     if (targets.length > 0) {
       this.unfavoriteRemovedItems(targets).catch((): void => {});
     }
+  }
+
+  // 当前条目所在游程（v0.9-p4 D6）：无当前条目返回空数组
+  private currentEntryRun(): number[] {
+    if (this.currentIndex < 0 || this.currentIndex >= this.playlist.length) {
+      return [];
+    }
+    const groups: number[][] = this.getQueueEntryGroups();
+    for (let g = 0; g < groups.length; g++) {
+      if (groups[g].indexOf(this.currentIndex) >= 0) {
+        return groups[g];
+      }
+    }
+    return [];
   }
 
   // 确认后的云端取消收藏批（v0.6-p1 US1）：本地移除完成后串行执行，失败不回滚不阻塞本地移除；

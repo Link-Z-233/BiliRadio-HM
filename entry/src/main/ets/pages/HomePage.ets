@@ -650,7 +650,7 @@ export struct HomePage {
     return $r('app.color.sub_type_up');
   }
 
-  // 行内容内核（v0.6-p3 US1）：封面 + 文字列 + 新集徽标，layoutWeight(1) 给行首恒挂载把手真实让位
+  // 行内容内核（v0.6-p3 US1）：封面 + 文字列（标题行内含新集徽标），layoutWeight(1) 给行首恒挂载把手真实让位
   @Builder
   private subRowCore(row: SubRow) {
     Row() {
@@ -667,6 +667,18 @@ export struct HomePage {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
+          // 新集徽标移入标题行（v0.9-p4 FR-024）：标题弹性宽度顶住，徽标与自动入列图标靠右成组
+          if (row.newCount > 0) {
+            Text(row.newCount > 99 ? '99+' : `${row.newCount}`)
+              .fontSize(Constants.TOKEN_FONT_BODY_S)
+              .fontColor($r('app.color.fg_on_dark'))
+              .textAlign(TextAlign.Center)
+              .backgroundColor(this.accentColor.value)
+              .borderRadius(Constants.TOKEN_RADIUS_10)
+              .constraintSize({ minWidth: 20 })
+              .padding({ left: Constants.TOKEN_SPACE_6, right: Constants.TOKEN_SPACE_6, top: Constants.TOKEN_SPACE_XXS, bottom: Constants.TOKEN_SPACE_XXS })
+              .margin({ left: Constants.TOKEN_SPACE_S })
+          }
           // 自动入列状态（v0.9-p3 FR-016/D8）：与标题同行，右端对齐下方小字；关闭不显示
           // 对齐下方小字省略号须按墨迹而非布局盒（实机实测：右省略号墨迹距盒缘 ~5vp）；
           // 两符号字形 bearing 不同，text_and_arrow_down 墨迹几乎贴盒缘，故右缩进各取 6/7
@@ -694,17 +706,6 @@ export struct HomePage {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
       .margin({ left: Constants.TOKEN_SPACE_M })
-      if (row.newCount > 0) {
-        Text(row.newCount > 99 ? '99+' : `${row.newCount}`)
-          .fontSize(Constants.TOKEN_FONT_BODY_S)
-          .fontColor($r('app.color.fg_on_dark'))
-          .textAlign(TextAlign.Center)
-          .backgroundColor(this.accentColor.value)
-          .borderRadius(Constants.TOKEN_RADIUS_10)
-          .constraintSize({ minWidth: 20 })
-          .padding({ left: Constants.TOKEN_SPACE_6, right: Constants.TOKEN_SPACE_6, top: Constants.TOKEN_SPACE_XXS, bottom: Constants.TOKEN_SPACE_XXS })
-          .margin({ left: Constants.TOKEN_SPACE_S })
-      }
     }
     .layoutWeight(1)
   }

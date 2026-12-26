@@ -13,8 +13,9 @@ import { componentUtils } from '@kit.ArkUI';
 
 // 颜色全部使用 base/dark 双份颜色资源：浅色/深色外观下自动匹配（见 resources/base|dark/element/color.json）
 
-// 列表上下边缘渐变模糊半径
+// 列表上下边缘渐变模糊半径；sheet 底部安全留白
 const EDGE_BLUR_RADIUS: number = 48;
+const LIST_BOTTOM_GAP: number = 12;
 // 条目估算高度（拖选位移换算用）：单条目整行沿用 68（封面 LIST_THUMB_SIZE + 上下各 TOKEN_SPACE_M 内边距）；
 // 组头行 ≈ 封面 LIST_THUMB_SIZE + 上 TOKEN_SPACE_M 下 TOKEN_SPACE_S；分P 窄行 ≈ 字号 14 行高 + 上下各 8
 // ponytail: 估算偏保守只影响拖选效率不影响正确性；需精确时改按 onAreaChange 逐条目回填实际高度
@@ -1240,8 +1241,8 @@ export struct QueueSheet {
           .width('100%')
           .transition(TransitionEffect.OPACITY)
         } else {
-          // 多选操作行（v0.7-p1 US1/US5）：全选+独立计数 · 移除 · 移到最后 · 下一首播放 · 退出 全部图标化；
-          // 无选中时 移除/移到最后/下一首播放 三按钮共享禁用（opacity 降档 + enabled false）
+          // 多选操作行（v0.7-p1 US1/US5）：全选+独立计数 · 移除 · 移到最后 · 移到下一项 · 退出 全部图标化；
+          // 无选中时 移除/移到最后/移到下一项 三按钮共享禁用（opacity 降档 + enabled false）
           Row() {
             Row() {
               SymbolGlyph($r('sys.symbol.checkmark_circle_on_circle'))
@@ -1323,7 +1324,7 @@ export struct QueueSheet {
             )
 
             Row() {
-              SymbolGlyph($r('sys.symbol.arrow_down_to_line'))
+              SymbolGlyph($r('sys.symbol.text_and_arrow_down'))
                 .fontSize(Constants.TOKEN_FONT_18)
                 .fontColor([$r('app.color.text_primary')])
             }
@@ -1358,7 +1359,7 @@ export struct QueueSheet {
             )
 
             Row() {
-              SymbolGlyph($r('sys.symbol.forward_end_fill'))
+              SymbolGlyph($r('sys.symbol.arrow_right_to_line'))
                 .fontSize(Constants.TOKEN_FONT_18)
                 .fontColor([$r('app.color.text_primary')])
             }
@@ -1376,7 +1377,7 @@ export struct QueueSheet {
               this.moveSelected(false);
             })
             .bindPopup(this.popupTip === 'next', {
-              message: '下一首播放',
+              message: '移到下一项',
               placement: Placement.Bottom,
               autoCancel: true,
               onStateChange: (e: PopupStateChangeParam): void => {
@@ -1495,8 +1496,9 @@ export struct QueueSheet {
           // v0-r9 FR-103：alwaysEnabled 使未铺满面板的短队列仍可拖动过冲（写法对齐 SettingsPage 历史面板）
           .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
           .contentStartOffset(this.headerHeight)
-          // 末行逃出 GlassSheet 底部渐隐带（v0.5-p1-1 T018）：end offset 盖过带高，末行完整滚出渐隐区（与 HistorySheet 同口径）
-          .contentEndOffset(Constants.SHEET_FADE_HEIGHT)
+          // 末行逃出 GlassSheet 底部渐隐带（v0.5-p1-1 T018）：SHEET_FADE_HEIGHT 渐变叠加罩住列表底部 80px，
+          // end offset 至少盖过带高再留 LIST_BOTTOM_GAP 视觉间距，末行才能完整滚出渐隐区
+          .contentEndOffset(Constants.SHEET_FADE_HEIGHT + LIST_BOTTOM_GAP)
           .linearGradientBlur(EDGE_BLUR_RADIUS, {
             fractionStops: this.listBlurStops(),
             direction: GradientDirection.Bottom

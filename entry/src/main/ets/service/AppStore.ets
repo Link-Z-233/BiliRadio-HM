@@ -11,8 +11,9 @@ export class PlaylistSnapshot {
   items: BiliVideo[] = [];
   lastIndex: number = -1;
   lastPosMs: number = 0;
-  // 「下一首播放」指定名单（v0.8-p4 US1）：有序复合键列表，随队列文件同存取
-  designatedKeys: string[] = [];
+  // 随机播放序列与游标（v0.9-p4 FR-018）：有序复合键列表 + 当前条目在序列中的位置
+  sequence: string[] = [];
+  sequenceCursor: number = -1;
 }
 
 export class AppStore {
@@ -60,7 +61,7 @@ export class AppStore {
   }
 
   static savePlaylistFile(items: BiliVideo[], lastIndex: number, lastPosMs: number, lastQualityCode: number,
-    designatedKeys: string[]): void {
+    sequence: string[], sequenceCursor: number): void {
     AppStore.putNumber(Constants.KEY_LAST_INDEX, lastIndex);
     AppStore.putNumber(Constants.KEY_LAST_POS_MS, lastPosMs);
     AppStore.putNumber(Constants.KEY_LAST_QUALITY, lastQualityCode);
@@ -75,7 +76,8 @@ export class AppStore {
         'lastIndex': lastIndex,
         'lastPosMs': lastPosMs,
         'items': itemRecords,
-        'designated': designatedKeys,
+        'sequence': sequence,
+        'sequenceCursor': sequenceCursor,
       };
       FileUtil.writeTextFile(path, JSON.stringify(rec));
     } catch (e) {
@@ -109,14 +111,18 @@ export class AppStore {
       if (root['lastPosMs'] !== undefined) {
         snapshot.lastPosMs = root['lastPosMs'] as number;
       }
-      // 指定名单（v0.8-p4 US1）：旧文件缺字段按空名单，元素非 string 逐条丢弃
-      if (root['designated'] !== undefined) {
-        const designated: Object[] = root['designated'] as Object[];
-        for (let i = 0; i < designated.length; i++) {
-          if (typeof designated[i] === 'string') {
-            snapshot.designatedKeys.push(designated[i] as string);
+      // 随机播放序列（v0.9-p4 FR-018）：旧文件缺字段按空序列（由调用方以当前条目初始化），
+      // 元素非 string 逐条丢弃；旧的 designated 字段不再读取
+      if (root['sequence'] !== undefined) {
+        const sequence: Object[] = root['sequence'] as Object[];
+        for (let i = 0; i < sequence.length; i++) {
+          if (typeof sequence[i] === 'string') {
+            snapshot.sequence.push(sequence[i] as string);
           }
         }
+      }
+      if (root['sequenceCursor'] !== undefined) {
+        snapshot.sequenceCursor = root['sequenceCursor'] as number;
       }
     } catch (e) {
       hilog.warn(Constants.LOG_DOMAIN, Constants.LOG_TAG, 'loadPlaylistFile failed');
